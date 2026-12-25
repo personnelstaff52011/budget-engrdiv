@@ -294,6 +294,7 @@
 
     function finishIfReady() {
       if (hasError || !dataDone || !personnelDone) return;
+      populateDepartmentDropdowns();
       renderDashboard();
       renderRecordsTable();
       handleBookingDateChange(document.getElementById('inputWorkDate').value);
@@ -584,6 +585,51 @@
   function applyFilters() {
     recordsCurrentPage = 1;
     renderRecordsTable();
+  }
+
+  function escapeOptionHtml(str) {
+    return String(str)
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;');
+  }
+
+  // ดึงรายการสังกัด (department) จากข้อมูลจริงในฐานข้อมูล (masterPersonnel + allRecords)
+  function populateDepartmentDropdowns() {
+    const deptSet = new Set();
+
+    for (let i = 0; i < masterPersonnel.length; i++) {
+      const dept = (masterPersonnel[i].Department || '').toString().trim();
+      if (dept) deptSet.add(dept);
+    }
+    for (let i = 0; i < allRecords.length; i++) {
+      const dept = (allRecords[i].Department || '').toString().trim();
+      if (dept) deptSet.add(dept);
+    }
+
+    const sortedDepts = Array.from(deptSet).sort((a, b) => a.localeCompare(b, 'th'));
+    const optionsHtml = sortedDepts
+      .map(d => {
+        const safe = escapeOptionHtml(d);
+        return `<option value="${safe}">${safe}</option>`;
+      })
+      .join('');
+
+    const filterEl = document.getElementById('filterDepartment');
+    if (filterEl) {
+      const prevFilter = filterEl.value;
+      filterEl.innerHTML = `<option value="">ทั้งหมด</option>${optionsHtml}`;
+      filterEl.value = deptSet.has(prevFilter) ? prevFilter : '';
+    }
+
+    const reportEl = document.getElementById('reportDepartment');
+    if (reportEl) {
+      const prevReport = reportEl.value;
+      reportEl.innerHTML = `<option value="">-- ทั้งหมด (ทุกหน่วยสังกัด) --</option>${optionsHtml}`;
+      reportEl.value = deptSet.has(prevReport) ? prevReport : '';
+    }
   }
 
   // ================= Searchable Availability Dropdown Filter & Slot Counter =================
