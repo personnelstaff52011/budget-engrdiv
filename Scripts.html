@@ -1,0 +1,1596 @@
+<script>
+  // Fallback for Swal if SweetAlert2 is blocked or fails to load
+  if (typeof Swal === 'undefined') {
+    window.Swal = {
+      fire: function(options) {
+        const title = options.title || '';
+        // Extract plain text from HTML if it has tags
+        let text = options.text || options.html || '';
+        if (text && typeof text === 'string') {
+          text = text.replace(/<[^>]*>/g, ' ');
+        }
+        const icon = options.icon || 'info';
+        alert(`[${icon.toUpperCase()}] ${title}\n${text}`);
+        
+        return {
+          then: function(callback) {
+            if (callback) callback({ isConfirmed: true });
+            return this;
+          }
+        };
+      }
+    };
+  }
+
+  // Global States
+  let allRecords = [];
+  let masterPersonnel = [];
+  
+  // Real Authentication States
+  let currentUser = null; // Will hold { Username, Name, Role, Position, Department }
+  let currentRole = 'user'; // 'user' or 'admin'
+
+  // Calendar State
+  let calendarDate = new Date();
+
+  // Excel Parsed State
+  let excelParsedData = [];
+
+  // Initialize application on load
+  document.addEventListener('DOMContentLoaded', function() {
+    // Set today's date placeholder on date inputs
+    const todayStr = getTodayString();
+    document.getElementById('inputWorkDate').value = todayStr;
+    document.getElementById('editWorkDate').value = todayStr;
+    
+    // Set label on dashboard
+    document.getElementById('todayLabel').innerText = formatThaiDate(todayStr);
+
+    // Initial calendar year selector setup
+    initCalendarYearSelector();
+
+    // CHECK SESSION STORAGE FOR AUTHENTICATED USER
+    const sessionUser = sessionStorage.getItem('currentUser');
+    if (sessionUser) {
+      try {
+        const user = JSON.parse(sessionUser);
+        // Hide Login Screen immediately
+        document.getElementById('loginOverlayScreen').style.display = 'none';
+        
+        // Apply session
+        applyAuthenticatedUserSession(user);
+        
+        // Fetch data
+        fetchData();
+      } catch (e) {
+        console.error("Session parse error: ", e);
+        showLoginScreen();
+      }
+    } else {
+      showLoginScreen();
+    }
+  });
+
+  // Toggle Sidebar on mobile
+  function toggleSidebar() {
+    document.getElementById('sidebar').classList.toggle('active');
+  }
+
+  // SPA Page Switching
+  function switchPage(pageId) {
+    document.querySelectorAll('.page-section').forEach(section => {
+      section.style.display = 'none';
+    });
+    
+    document.querySelectorAll('.sidebar-menu-item').forEach(item => {
+      item.classList.remove('active');
+    });
+
+    const targetPage = document.getElementById(`${pageId}-page`);
+    if (targetPage) {
+      targetPage.style.display = 'block';
+    }
+
+    const menuItem = document.querySelector(`.sidebar-menu-item[data-target="${pageId}"]`);
+    if (menuItem) {
+      menuItem.classList.add('active');
+    }
+
+    if (window.innerWidth <= 992) {
+      document.getElementById('sidebar').classList.remove('active');
+    }
+
+    if (pageId === 'calendar') {
+      renderCalendar();
+    } else if (pageId === 'booking') {
+      handleBookingDateChange(document.getElementById('inputWorkDate').value);
+    }
+  }
+
+  // ================= NEW: AUTHENTICATION CONTROLLER =================
+  
+  function showLoginScreen() {
+    // Hide main application loading overlay
+    hideLoading();
+    // Display login screen overlay
+    const loginOverlay = document.getElementById('loginOverlayScreen');
+    loginOverlay.style.display = 'flex';
+    loginOverlay.style.opacity = '1';
+  }
+
+  function handleLoginSubmit(e) {
+    e.preventDefault();
+    
+    const userVal = document.getElementById('loginUsername').value.trim();
+    const passVal = document.getElementById('loginPassword').value.trim();
+    
+    showLoading('กำลังตรวจสอบสิทธิ์เข้าใช้งาน...');
+    
+    google.script.run
+      .withSuccessHandler(function(response) {
+        if (!response.success) {
+          hideLoading();
+          Swal.fire({
+            icon: 'error',
+            title: 'ไม่สามารถเข้าสู่ระบบได้',
+            text: response.message,
+            confirmButtonColor: '#C62828'
+          });
+          return;
+        }
+
+        const authenticatedUser = response.user;
+        // Save to Session Storage
+        sessionStorage.setItem('currentUser', JSON.stringify(authenticatedUser));
+        
+        // Success animation and transition
+        Swal.fire({
+          icon: 'success',
+          title: 'เข้าสู่ระบบสำเร็จ',
+          text: `ยินดีต้อนรับ ${authenticatedUser.Name}`,
+          timer: 1500,
+          showConfirmButton: false
+        }).then(() => {
+          // Hide login screen overlay
+          const loginOverlay = document.getElementById('loginOverlayScreen');
+          loginOverlay.style.opacity = '0';
+          setTimeout(() => {
+            loginOverlay.style.display = 'none';
+          }, 400);
+
+          // Apply authenticated settings
+          applyAuthenticatedUserSession(authenticatedUser);
+          
+          // Clear inputs
+          document.getElementById('loginUsername').value = '';
+          document.getElementById('loginPassword').value = '';
+          
+          // Load data
+          fetchData();
+        });
+      })
+      .withFailureHandler(function(error) {
+        hideLoading();
+        console.error('เข้าสู่ระบบล้มเหลว:', error);
+        Swal.fire({
+          icon: 'error',
+          title: 'ไม่สามารถเข้าสู่ระบบได้',
+          text: 'เกิดข้อผิดพลาดในการเชื่อมต่อเซิร์ฟเวอร์ กรุณาลองใหม่อีกครั้ง',
+          confirmButtonColor: '#C62828'
+        });
+      })
+      .authenticateUser(userVal, passVal);
+  }
+
+  function applyAuthenticatedUserSession(user) {
+    currentUser = user;
+    currentRole = user.Role; // 'admin' or 'user'
+    
+    const mockUserEl = document.getElementById('mockUserName');
+    const profilePositionEl = document.getElementById('profilePositionText');
+    const profileRoleIcon = document.getElementById('profileRoleIcon');
+    const adminMenuEls = document.querySelectorAll('.admin-only');
+    const formRoleBadge = document.getElementById('formRoleBadge');
+    
+    const selectStatus = document.getElementById('selectStatus');
+    const manageMenuText = document.getElementById('manageMenuText');
+    const managePageTitle = document.getElementById('managePageTitle');
+    const managePageSubtitle = document.getElementById('managePageSubtitle');
+
+    // Populate user profile info in Sidebar
+    mockUserEl.innerText = user.Name;
+    profilePositionEl.innerText = `${user.Position} | ${user.Department}`;
+
+    if (currentRole === 'admin') {
+      profileRoleIcon.className = 'fa-solid fa-user-shield me-1 text-warning';
+      adminMenuEls.forEach(el => el.style.display = 'block');
+      
+      // Admin Booking form setup
+      formRoleBadge.className = 'badge bg-warning text-dark fw-bold';
+      formRoleBadge.innerText = 'สิทธิ์ผู้ดูแลระบบ';
+      selectStatus.disabled = false;
+      selectStatus.value = 'อนุมัติแล้ว'; 
+
+      // Manage Section labels
+      manageMenuText.innerText = 'จัดการข้อมูลกำลังพลทั้งหมด';
+      managePageTitle.innerHTML = '<i class="fa-solid fa-tasks"></i> จัดการข้อมูลกำลังพลปฏิบัติงานทั้งหมด';
+      managePageSubtitle.innerText = 'ผู้ดูแลระบบสามารถ ตรวจสอบ อนุมัติ แก้ไข หรือลบข้อมูลประวัติกำลังพลทุกคนได้';
+      
+    } else {
+      profileRoleIcon.className = 'fa-solid fa-user me-1 text-white-50';
+      adminMenuEls.forEach(el => {
+        el.style.display = 'none';
+      });
+
+      // User Booking form setup
+      formRoleBadge.className = 'badge bg-secondary text-white';
+      formRoleBadge.innerText = 'สิทธิ์กำลังพลทั่วไป';
+      selectStatus.value = 'รอดำเนินการ';
+      selectStatus.disabled = true;
+
+      // Manage Section labels
+      manageMenuText.innerText = 'ประวัติและสถานะของฉัน';
+      managePageTitle.innerHTML = '<i class="fa-solid fa-clipboard-user"></i> ประวัติปฏิบัติงานและสถานะของฉัน';
+      managePageSubtitle.innerText = 'แสดงประวัติการจองปฏิบัติงาน สถานะการอนุมัติ เฉพาะของตนเอง';
+    }
+
+    // Default to show Dashboard first
+    switchPage('dashboard');
+  }
+
+  function handleLogout() {
+    Swal.fire({
+      title: 'ต้องการออกจากระบบ?',
+      text: 'ข้อมูลเซสชันการเข้าใช้งานของคุณจะถูกลบออกจากเครื่องคอมพิวเตอร์นี้',
+      icon: 'question',
+      showCancelButton: true,
+      confirmButtonColor: '#C62828',
+      cancelButtonColor: '#6c757d',
+      confirmButtonText: 'ออกจากระบบ',
+      cancelButtonText: 'ยกเลิก'
+    }).then((result) => {
+      if (result.isConfirmed) {
+        // Clear session storage
+        sessionStorage.removeItem('currentUser');
+        currentUser = null;
+        currentRole = 'user';
+        
+        // Show login page
+        showLoginScreen();
+      }
+    });
+  }
+
+  // ================= APPLICATION DATA CONTROLLER =================
+
+  // Loading Overlay Controls (loading overlays)
+  function showLoading(text) {
+    const overlay = document.getElementById('loadingOverlay');
+    const textEl = document.getElementById('loadingText');
+    textEl.innerText = text || 'กำลังโหลดข้อมูล...';
+    overlay.classList.add('active');
+  }
+
+  function hideLoading() {
+    const overlay = document.getElementById('loadingOverlay');
+    overlay.classList.remove('active');
+  }
+
+  // AJAX Fetch Data
+  function fetchData() {
+    if (!currentUser) return; // Do not fetch if not authenticated
+    
+    showLoading('กำลังโหลดข้อมูลประวัติกำลังพล...');
+    
+    google.script.run
+      .withSuccessHandler(function(data) {
+        allRecords = data;
+        
+        google.script.run
+          .withSuccessHandler(function(personnelList) {
+            masterPersonnel = personnelList;
+            
+            renderDashboard();
+            renderRecordsTable();
+            handleBookingDateChange(document.getElementById('inputWorkDate').value);
+            hideLoading();
+          })
+          .withFailureHandler(function(err) {
+            hideLoading();
+            console.error("Failed to load personnel: " + err.message);
+          })
+          .getPersonnelList();
+      })
+      .withFailureHandler(function(error) {
+        hideLoading();
+        Swal.fire({
+          icon: 'error',
+          title: 'ข้อผิดพลาดระบบ',
+          text: 'ไม่สามารถดึงข้อมูลประวัติจาก Sheets ได้: ' + error.message,
+          confirmButtonColor: '#2E4F4F'
+        });
+      })
+      .getData();
+  }
+
+  // Render Dashboard
+  function renderDashboard() {
+    const todayStr = getTodayString();
+    
+    let todayCount = 0;
+    let futureCount = 0;
+    let pendingCount = 0;
+    let totalCount = 0;
+    
+    const workCounts = {
+      'เวรรักษาการณ์': 0,
+      'งานช่าง/ซ่อมบำรุง': 0,
+      'ราชการ': 0,
+      'ธุรการ': 0,
+      'อบรม/สัมมนา': 0,
+      'การฝึก': 0
+    };
+
+    const todayList = [];
+
+    allRecords.forEach(item => {
+      const isCancelled = item.Status === 'ยกเลิก';
+      
+      if (!isCancelled) {
+        totalCount++;
+        
+        let baseType = item.Work_Type;
+        if (baseType.indexOf('เวรรักษาการณ์') === 0) {
+          baseType = 'เวรรักษาการณ์';
+        } else if (baseType.indexOf('ราชการ') === 0) {
+          baseType = 'ราชการ';
+        } else if (baseType.indexOf('ธุรการ') === 0) {
+          baseType = 'ธุรการ';
+        } else if (baseType.indexOf('การฝึก') === 0) {
+          baseType = 'การฝึก';
+        } else if (baseType.indexOf('อบรม/สัมมนา') === 0) {
+          baseType = 'อบรม/สัมมนา';
+        }
+
+        if (workCounts.hasOwnProperty(baseType)) {
+          workCounts[baseType]++;
+        }
+        
+        if (item.Work_Date === todayStr) {
+          todayCount++;
+          todayList.push(item);
+        } else if (item.Work_Date > todayStr) {
+          futureCount++;
+        }
+        
+        if (item.Status === 'รอดำเนินการ') {
+          pendingCount++;
+        }
+      }
+    });
+
+    document.getElementById('statTodayCount').innerText = todayCount;
+    document.getElementById('statFutureCount').innerText = futureCount;
+    document.getElementById('statPendingCount').innerText = pendingCount;
+    document.getElementById('statTotalCount').innerText = totalCount;
+
+    const tbody = document.getElementById('todayListTableBody');
+    tbody.innerHTML = '';
+
+    if (todayList.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="5" class="text-center py-4 text-muted"><i class="fa-solid fa-circle-info me-1"></i> ไม่มีกำลังพลปฏิบัติภารกิจในวันนี้</td></tr>`;
+    } else {
+      todayList.forEach((item, index) => {
+        let statusBadge = '';
+        if (item.Status === 'อนุมัติแล้ว') {
+          statusBadge = `<span class="badge-status badge-approved"><i class="fa-solid fa-circle-check me-1"></i>อนุมัติแล้ว</span>`;
+        } else {
+          statusBadge = `<span class="badge-status badge-pending"><i class="fa-solid fa-spinner fa-spin me-1"></i>รอดำเนินการ</span>`;
+        }
+
+        tbody.innerHTML += `
+          <tr>
+            <td>${index + 1}</td>
+            <td>
+              <div class="fw-bold">${item.Name}</div>
+              <div class="text-muted small">${item.Position}</div>
+            </td>
+            <td>${item.Department}</td>
+            <td><span class="badge bg-secondary">${item.Work_Type}</span></td>
+            <td>${statusBadge}</td>
+          </tr>
+        `;
+      });
+    }
+
+    const breakdownEl = document.getElementById('workBreakdownList');
+    breakdownEl.innerHTML = '';
+    
+    const sortedCategories = Object.keys(workCounts).sort((a,b) => workCounts[b] - workCounts[a]);
+    
+    sortedCategories.forEach(key => {
+      const count = workCounts[key];
+      const percent = totalCount > 0 ? Math.round((count / totalCount) * 100) : 0;
+      
+      breakdownEl.innerHTML += `
+        <div class="mb-3">
+          <div class="d-flex justify-content-between align-items-center mb-1">
+            <span class="fw-medium text-dark small">${key}</span>
+            <span class="badge bg-light text-dark border small">${count} ครั้ง (${percent}%)</span>
+          </div>
+          <div class="military-progress">
+            <div class="military-progress-bar" style="width: ${percent}%;"></div>
+          </div>
+        </div>
+      `;
+    });
+  }
+
+  // Render CRUD Table
+  function renderRecordsTable() {
+    const tbody = document.getElementById('recordsTableBody');
+    tbody.innerHTML = '';
+    
+    const filterSearch = document.getElementById('filterSearch').value.toLowerCase().trim();
+    const filterDept = document.getElementById('filterDepartment').value;
+    const filterWorkType = document.getElementById('filterWorkType').value;
+    const filterStatus = document.getElementById('filterStatus').value;
+    const filterDate = document.getElementById('filterDate').value;
+
+    let displayRecords = allRecords;
+
+    // IF ROLE IS USER: FILTER TO SHOW RECORDS CREATED BY THIS USER OR BELONGING TO THIS USER
+    if (currentRole === 'user' && currentUser && currentUser.Name) {
+      displayRecords = displayRecords.filter(item => 
+        (item.Recorded_By && item.Recorded_By.trim().toLowerCase() === currentUser.Name.trim().toLowerCase()) ||
+        (item.Name && item.Name.trim().toLowerCase() === currentUser.Name.trim().toLowerCase())
+      );
+    }
+
+    displayRecords = displayRecords.filter(item => {
+      if (filterSearch && item.Name.toLowerCase().indexOf(filterSearch) === -1 && 
+          item.Position.toLowerCase().indexOf(filterSearch) === -1 && 
+          item.ID.toLowerCase().indexOf(filterSearch) === -1) {
+        return false;
+      }
+      
+      if (filterDept && item.Department !== filterDept) return false;
+      
+      if (filterWorkType) {
+        if (item.Work_Type.indexOf(filterWorkType) !== 0) return false;
+      }
+      
+      if (filterStatus && item.Status !== filterStatus) return false;
+      if (filterDate && item.Work_Date !== filterDate) return false;
+
+      return true;
+    });
+
+    document.getElementById('tableRecordCount').innerText = `แสดงทั้งหมด ${displayRecords.length} รายการ`;
+
+    if (displayRecords.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="8" class="text-center py-4 text-muted"><i class="fa-solid fa-folder-open me-1"></i> ไม่พบรายการวันปฏิบัติงาน</td></tr>`;
+      return;
+    }
+
+    displayRecords.sort((a,b) => b.Work_Date.localeCompare(a.Work_Date));
+
+    displayRecords.forEach((item, index) => {
+      let statusBadge = '';
+      if (item.Status === 'อนุมัติแล้ว') {
+        statusBadge = `<span class="badge-status badge-approved"><i class="fa-solid fa-check-circle me-1"></i>อนุมัติแล้ว</span>`;
+      } else if (item.Status === 'รอดำเนินการ') {
+        statusBadge = `<span class="badge-status badge-pending"><i class="fa-solid fa-hourglass-start me-1"></i>รอดำเนินการ</span>`;
+      } else {
+        statusBadge = `<span class="badge-status badge-cancelled"><i class="fa-solid fa-ban me-1"></i>ยกเลิก</span>`;
+      }
+
+      let actionButtons = '';
+      if (currentRole === 'admin') {
+        actionButtons = `
+          <div class="d-flex justify-content-center gap-1">
+            ${item.Status === 'รอดำเนินการ' ? 
+              `<button class="btn btn-sm btn-success" onclick="approveRecord('${item.ID}')" title="อนุมัติ"><i class="fa-solid fa-check"></i></button>` : ''
+            }
+            <button class="btn btn-sm btn-primary" onclick="openEditModal('${item.ID}')" title="แก้ไข"><i class="fa-solid fa-edit"></i></button>
+            <button class="btn btn-sm btn-danger" onclick="deleteRecord('${item.ID}')" title="ลบ"><i class="fa-solid fa-trash"></i></button>
+          </div>
+        `;
+      } else {
+        if (item.Status === 'รอดำเนินการ') {
+          actionButtons = `
+            <div class="d-flex justify-content-center gap-1">
+              <button class="btn btn-sm btn-primary" onclick="openEditModal('${item.ID}')" title="แก้ไข"><i class="fa-solid fa-edit"></i></button>
+              <button class="btn btn-sm btn-outline-danger" onclick="cancelRecord('${item.ID}')" title="ยกเลิกการจอง"><i class="fa-solid fa-ban"></i></button>
+            </div>
+          `;
+        } else {
+          actionButtons = `<span class="text-muted small"><i class="fa-solid fa-lock me-1"></i>ล็อกข้อมูล</span>`;
+        }
+      }
+
+      tbody.innerHTML += `
+        <tr>
+          <td>${index + 1}</td>
+          <td><code class="fw-bold">${item.ID}</code></td>
+          <td>
+            <div class="fw-bold">${item.Name}</div>
+            <div class="text-muted small">${item.Position}</div>
+          </td>
+          <td>${item.Department}</td>
+          <td><i class="fa-regular fa-calendar me-1 text-muted"></i> ${formatThaiDate(item.Work_Date)}</td>
+          <td>
+            <span class="badge bg-secondary">${item.Work_Type}</span>
+            ${item.Notes ? `<div class="text-muted small mt-1" style="max-width: 200px; word-break: break-all;"><i class="fa-solid fa-comment-dots text-muted me-1"></i>${item.Notes}</div>` : ''}
+          </td>
+          <td>${statusBadge}</td>
+          <td align="center">${actionButtons}</td>
+        </tr>
+      `;
+    });
+  }
+
+  function applyFilters() {
+    renderRecordsTable();
+  }
+
+  // ================= Searchable Availability Dropdown Filter & Slot Counter =================
+  function handleBookingDateChange(dateStr) {
+    if (!dateStr) return;
+    
+    const busyRecords = allRecords.filter(item => item.Work_Date === dateStr && item.Status !== 'ยกเลิก');
+    const busyNames = busyRecords.map(item => item.Name.trim().toLowerCase());
+    
+    const freePersonnel = masterPersonnel.filter(person => {
+      return !busyNames.includes(person.Name.trim().toLowerCase());
+    });
+
+    const optionsContainer = document.getElementById('nameDropdownOptions');
+    optionsContainer.innerHTML = '';
+    document.getElementById('nameSearchInput').value = '';
+    
+    freePersonnel.forEach(person => {
+      optionsContainer.innerHTML += `
+        <a class="dropdown-item py-2 border-bottom name-option-item" href="#" onclick="event.preventDefault(); selectNameOption('${person.Name}')">
+          <strong class="text-dark">${person.Name}</strong> <span class="text-muted small">(${person.Department})</span>
+        </a>
+      `;
+    });
+
+    document.getElementById('selectName').value = '';
+    document.getElementById('nameDropdownBtn').innerText = '-- เลือกรายชื่อกำลังพล --';
+
+    const total = masterPersonnel.length;
+    const busy = busyNames.length;
+    const free = freePersonnel.length;
+
+    const infoBox = document.getElementById('availabilityInfo');
+    infoBox.className = 'info-bar';
+    infoBox.innerHTML = `
+      <i class="fa-solid fa-users-viewfinder me-1"></i> 
+      <b>สถานะกำลังพลประจำวัน:</b> 
+      ว่างพร้อมจอง <strong class="text-success">${free}</strong> นาย | 
+      ปฏิบัติงานแล้ว <strong class="text-danger">${busy}</strong> นาย (กำลังพลรวม ${total} นาย)
+    `;
+
+    if (free === 0) {
+      optionsContainer.innerHTML = '<div class="text-center py-2 text-danger small"><i class="fa-solid fa-triangle-exclamation"></i> ไม่มีกำลังพลว่างในวันนี้</div>';
+    }
+
+    document.getElementById('inputPosition').value = '';
+    document.getElementById('selectDepartment').value = '';
+  }
+
+  function filterNameDropdown(query) {
+    const q = query.toLowerCase().trim();
+    const items = document.querySelectorAll('.name-option-item');
+    let matchedCount = 0;
+    
+    items.forEach(item => {
+      const text = item.innerText.toLowerCase();
+      if (text.indexOf(q) !== -1) {
+        item.style.display = 'block';
+        matchedCount++;
+      } else {
+        item.style.display = 'none';
+      }
+    });
+
+    const optionsContainer = document.getElementById('nameDropdownOptions');
+    let noResultMsg = document.getElementById('noNameResultMsg');
+    
+    if (matchedCount === 0) {
+      if (!noResultMsg) {
+        noResultMsg = document.createElement('div');
+        noResultMsg.id = 'noNameResultMsg';
+        noResultMsg.className = 'text-center py-2 text-muted small';
+        noResultMsg.innerText = 'ไม่พบรายชื่อตามที่คุณพิมพ์ค้นหา';
+        optionsContainer.appendChild(noResultMsg);
+      }
+    } else {
+      if (noResultMsg) {
+        noResultMsg.remove();
+      }
+    }
+  }
+
+  function selectNameOption(name) {
+    document.getElementById('selectName').value = name;
+    document.getElementById('nameDropdownBtn').innerText = name;
+    
+    handleNameSelectChange(name);
+    
+    const dropdownBtn = document.getElementById('nameDropdownBtn');
+    const dropdown = bootstrap.Dropdown.getInstance(dropdownBtn);
+    if (dropdown) {
+      dropdown.hide();
+    }
+  }
+
+  function handleNameSelectChange(name) {
+    const person = masterPersonnel.find(p => p.Name === name);
+    if (person) {
+      document.getElementById('inputPosition').value = person.Position;
+      document.getElementById('selectDepartment').value = person.Department;
+    }
+  }
+
+  // ================= Show/Hide Guard Subtypes Dynamic Toggles =================
+  function handleBookingWorkTypeChange(val) {
+    const container = document.getElementById('selectGuardSubtypeContainer');
+    const selectSub = document.getElementById('selectGuardSubtype');
+    if (val === 'เวรรักษาการณ์') {
+      container.style.display = 'block';
+      selectSub.required = true;
+    } else {
+      container.style.display = 'none';
+      selectSub.required = false;
+      selectSub.value = '';
+    }
+  }
+
+  function handleEditWorkTypeChange(val, selectedSubtype) {
+    const container = document.getElementById('editGuardSubtypeContainer');
+    const selectSub = document.getElementById('editGuardSubtype');
+    if (val === 'เวรรักษาการณ์') {
+      container.style.display = 'block';
+      if (selectedSubtype) {
+        selectSub.value = selectedSubtype;
+      } else {
+        selectSub.value = 'เวร สป.5'; 
+      }
+    } else {
+      container.style.display = 'none';
+      selectSub.value = '';
+    }
+  }
+
+  // Reset Booking Form
+  function resetBookingForm() {
+    document.getElementById('bookingForm').reset();
+    handleBookingWorkTypeChange('');
+    
+    document.getElementById('selectName').value = '';
+    document.getElementById('nameDropdownBtn').innerText = '-- เลือกรายชื่อกำลังพล --';
+    document.getElementById('nameSearchInput').value = '';
+    document.getElementById('inputNotes').value = '';
+    
+    const noResultMsg = document.getElementById('noNameResultMsg');
+    if (noResultMsg) noResultMsg.remove();
+    
+    if (currentRole === 'user') {
+      document.getElementById('selectStatus').value = 'รอดำเนินการ';
+    } else {
+      document.getElementById('selectStatus').value = 'อนุมัติแล้ว';
+    }
+    
+    const todayStr = getTodayString();
+    document.getElementById('inputWorkDate').value = todayStr;
+    handleBookingDateChange(todayStr);
+  }
+
+  // Submit Booking Form
+  function handleFormSubmit(e) {
+    e.preventDefault();
+    
+    const mainWorkType = document.getElementById('selectWorkType').value;
+    let finalWorkType = mainWorkType;
+    if (mainWorkType === 'เวรรักษาการณ์') {
+      const sub = document.getElementById('selectGuardSubtype').value;
+      if (!sub) {
+        Swal.fire({
+          icon: 'warning',
+          title: 'ข้อมูลไม่ครบถ้วน',
+          text: 'กรุณาเลือกประเภทเวรรักษาการณ์ย่อย',
+          confirmButtonColor: '#2E4F4F'
+        });
+        return;
+      }
+      finalWorkType = 'เวรรักษาการณ์ - ' + sub;
+    }
+
+    const record = {
+      Name: document.getElementById('selectName').value,
+      Position: document.getElementById('inputPosition').value.trim(),
+      Department: document.getElementById('selectDepartment').value,
+      Work_Date: document.getElementById('inputWorkDate').value,
+      Work_Type: finalWorkType,
+      Status: document.getElementById('selectStatus').value,
+      Recorded_By: currentUser ? currentUser.Name : 'System',
+      Notes: document.getElementById('inputNotes').value.trim()
+    };
+
+    if (!record.Name) {
+      Swal.fire({
+        icon: 'warning',
+        title: 'ข้อมูลไม่ครบถ้วน',
+        text: 'กรุณาเลือกชื่อกำลังพลใน Dropdown ก่อน',
+        confirmButtonColor: '#2E4F4F'
+      });
+      return;
+    }
+
+    showLoading('กำลังส่งข้อมูลและตรวจสอบวันจองซ้ำ...');
+
+    google.script.run
+      .withSuccessHandler(function(response) {
+        hideLoading();
+        Swal.fire({
+          icon: 'success',
+          title: 'บันทึกสำเร็จ!',
+          text: `ทำรายการจองรหัส ${response.id} เรียบร้อยแล้ว`,
+          confirmButtonColor: '#2E4F4F'
+        }).then(() => {
+          resetBookingForm();
+          fetchData();
+          switchPage('manage'); 
+        });
+      })
+      .withFailureHandler(function(error) {
+        hideLoading();
+        Swal.fire({
+          icon: 'warning',
+          title: 'ไม่สามารถบันทึกได้',
+          text: error.message,
+          confirmButtonColor: '#E2B659'
+        });
+      })
+      .saveRecord(record);
+  }
+
+  // ================= Monthly Calendar Logic =================
+  function initCalendarYearSelector() {
+    const yearSelect = document.getElementById('calendarYearSelect');
+    yearSelect.innerHTML = '';
+    const currentYear = new Date().getFullYear();
+    
+    for (let y = currentYear - 1; y <= currentYear + 3; y++) {
+      const yearBE = y + 543;
+      const opt = document.createElement('option');
+      opt.value = y;
+      opt.innerText = `พ.ศ. ${yearBE}`;
+      if (y === currentYear) opt.selected = true;
+      yearSelect.appendChild(opt);
+    }
+  }
+
+  function navigateCalendar(dir) {
+    calendarDate.setMonth(calendarDate.getMonth() + dir);
+    renderCalendar();
+  }
+
+  function handleCalendarFilterChange() {
+    const month = parseInt(document.getElementById('calendarMonthSelect').value, 10);
+    const year = parseInt(document.getElementById('calendarYearSelect').value, 10);
+    calendarDate = new Date(year, month, 1);
+    renderCalendar();
+  }
+
+  function renderCalendar() {
+    const monthNames = [
+      "มกราคม", "กุมภาพันธ์", "มีนาคม", "เมษายน", "พฤษภาคม", "มิถุนายน",
+      "กรกฎาคม", "สิงหาคม", "กันยายน", "ตุลาคม", "พฤศจิกายน", "ธันวาคม"
+    ];
+    
+    const year = calendarDate.getFullYear();
+    const month = calendarDate.getMonth();
+    
+    document.getElementById('calendarMonthSelect').value = month;
+    document.getElementById('calendarYearSelect').value = year;
+
+    const labelBE = year + 543;
+    document.getElementById('calendarMonthYearLabel').innerText = `${monthNames[month]} ${labelBE}`;
+
+    const grid = document.getElementById('calendarGrid');
+    grid.innerHTML = '';
+
+    const weekHeaders = ['อาทิตย์', 'จันทร์', 'อังคาร', 'พุธ', 'พฤหัสบดี', 'ศุกร์', 'เสาร์'];
+    weekHeaders.forEach((day, index) => {
+      let extraClass = '';
+      if (index === 0) extraClass = 'sun';
+      if (index === 6) extraClass = 'sat';
+      grid.innerHTML += `<div class="calendar-day-header ${extraClass}">${day}</div>`;
+    });
+
+    const firstDayIndex = new Date(year, month, 1).getDay();
+    const totalDays = new Date(year, month + 1, 0).getDate();
+    const totalDaysPrev = new Date(year, month, 0).getDate();
+
+    const todayStr = getTodayString();
+
+    for (let i = firstDayIndex - 1; i >= 0; i--) {
+      const dayNum = totalDaysPrev - i;
+      grid.innerHTML += `
+        <div class="calendar-day-cell other-month">
+          <span class="calendar-day-number">${dayNum}</span>
+        </div>
+      `;
+    }
+
+    for (let day = 1; day <= totalDays; day++) {
+      const dateStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+      const isToday = dateStr === todayStr;
+      
+      const dayRecords = allRecords.filter(r => r.Work_Date === dateStr && r.Status !== 'ยกเลิก');
+      
+      let eventsHTML = '';
+      dayRecords.forEach(r => {
+        let colorClass = 'bg-event-guard';
+        
+        let baseType = r.Work_Type;
+        if (baseType.indexOf('เวรรักษาการณ์') === 0) {
+          baseType = 'เวรรักษาการณ์';
+        } else if (baseType.indexOf('ราชการ') === 0) {
+          baseType = 'ราชการ';
+        } else if (baseType.indexOf('ธุรการ') === 0) {
+          baseType = 'ธุรการ';
+        } else if (baseType.indexOf('การฝึก') === 0) {
+          baseType = 'การฝึก';
+        } else if (baseType.indexOf('อบรม/สัมมนา') === 0) {
+          baseType = 'อบรม/สัมมนา';
+        }
+
+        if (baseType === 'งานช่าง/ซ่อมบำรุง') colorClass = 'bg-event-eng';
+        else if (baseType === 'ราชการ') colorClass = 'bg-event-special';
+        else if (baseType === 'ธุรการ') colorClass = 'bg-event-doc';
+        else if (baseType === 'อบรม/สัมมนา') colorClass = 'bg-event-training';
+        else if (baseType === 'การฝึก') colorClass = 'bg-event-exercise';
+
+        const namePart = r.Name.split(' ')[1] || r.Name;
+        let taskName = r.Work_Type;
+        if (taskName.indexOf('เวรรักษาการณ์ - ') === 0) {
+          taskName = taskName.replace('เวรรักษาการณ์ - ', '');
+        } else if (taskName.indexOf('ราชการ - ') === 0) {
+          taskName = taskName.replace('ราชการ - ', '');
+        } else if (taskName.indexOf('ธุรการ - ') === 0) {
+          taskName = taskName.replace('ธุรการ - ', '');
+        } else if (taskName.indexOf('การฝึก - ') === 0) {
+          taskName = taskName.replace('การฝึก - ', '');
+        } else if (taskName.indexOf('อบรม/สัมมนา - ') === 0) {
+          taskName = taskName.replace('อบรม/สัมมนา - ', '');
+        }
+        
+        let labelText = `${taskName}`;
+        if (r.Notes) {
+          labelText += `: ${r.Notes}`;
+        }
+        
+        const displayLabel = `${namePart} (${labelText})`;
+
+        eventsHTML += `
+          <div class="calendar-event-item ${colorClass}" title="${r.Name}: ${r.Work_Type}${r.Notes ? ` (หมายเหตุ: ${r.Notes})` : ''}">
+            ${displayLabel}
+          </div>
+        `;
+      });
+
+      const todayClass = isToday ? 'today' : '';
+      grid.innerHTML += `
+        <div class="calendar-day-cell ${todayClass}" onclick="openDayDetailsModal('${dateStr}')">
+          <span class="calendar-day-number">${day}</span>
+          <div class="calendar-events-container">
+            ${eventsHTML}
+          </div>
+        </div>
+      `;
+    }
+
+    const totalGridCellsUsed = firstDayIndex + totalDays;
+    const remainingCells = 42 - totalGridCellsUsed;
+    for (let i = 1; i <= remainingCells; i++) {
+      grid.innerHTML += `
+        <div class="calendar-day-cell other-month">
+          <span class="calendar-day-number">${i}</span>
+        </div>
+      `;
+    }
+  }
+
+  // Open calendar details modal
+  let bootstrapDayDetailsModal = null;
+  function openDayDetailsModal(dateStr) {
+    const dayRecords = allRecords.filter(r => r.Work_Date === dateStr && r.Status !== 'ยกเลิก');
+    
+    document.getElementById('modalSelectedDateText').innerText = formatThaiDate(dateStr);
+    
+    const tbody = document.getElementById('modalDayPersonnelTableBody');
+    tbody.innerHTML = '';
+    
+    if (dayRecords.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="3" class="text-center py-3 text-muted">ไม่มีการจัดเวรหรือปฏิบัติงานในวันนี้</td></tr>`;
+    } else {
+      dayRecords.forEach((r, idx) => {
+        tbody.innerHTML += `
+          <tr>
+            <td>${idx + 1}</td>
+            <td>
+              <div class="fw-bold">${r.Name}</div>
+              <div class="text-muted small">${r.Position} | ${r.Department}</div>
+            </td>
+            <td>
+              <span class="badge bg-secondary">${r.Work_Type}</span>
+              ${r.Notes ? `<div class="text-muted small mt-1"><i class="fa-solid fa-comment-dots text-muted me-1"></i>${r.Notes}</div>` : ''}
+            </td>
+          </tr>
+        `;
+      });
+    }
+
+    if (!bootstrapDayDetailsModal) {
+      bootstrapDayDetailsModal = new bootstrap.Modal(document.getElementById('dayDetailsModal'));
+    }
+    bootstrapDayDetailsModal.show();
+  }
+
+  // ================= Excel Guard Duty Upload with Subtype validation =================
+  function triggerFileSelect() {
+    document.getElementById('excelFileInput').click();
+  }
+
+  function handleExcelFileSelect(e) {
+    const file = e.target.files[0];
+    if (!file) return;
+
+    const extension = file.name.split('.').pop().toLowerCase();
+    if (extension !== 'xlsx' && extension !== 'xls' && extension !== 'csv') {
+      Swal.fire({
+        icon: 'error',
+        title: 'ไฟล์ไม่ถูกต้อง',
+        text: 'กรุณาอัปโหลดเฉพาะไฟล์ Excel (.xlsx, .xls) หรือ CSV เท่านั้น',
+        confirmButtonColor: '#2E4F4F'
+      });
+      return;
+    }
+
+    showLoading('กำลังอ่านและวิเคราะห์ไฟล์ Excel...');
+
+    const reader = new FileReader();
+    reader.onload = function(evt) {
+      try {
+        const data = new Uint8Array(evt.target.result);
+        const workbook = XLSX.read(data, {type: 'array', cellDates: true, dateNF: 'YYYY-MM-DD'});
+        
+        const sheetName = workbook.SheetNames[0];
+        const sheet = workbook.Sheets[sheetName];
+        
+        const rows = XLSX.utils.sheet_to_json(sheet, {header: 1, raw: false});
+        
+        if (rows.length <= 1) {
+          hideLoading();
+          Swal.fire({
+            icon: 'warning',
+            title: 'ไม่มีข้อมูล',
+            text: 'กรุณาตรวจสอบข้อมูลในไฟล์อีกครั้ง'
+          });
+          return;
+        }
+
+        const header = rows[0];
+        let nameColIndex = -1, dateColIndex = -1, typeColIndex = -1, notesColIndex = -1;
+
+        for (let col = 0; col < header.length; col++) {
+          const hText = header[col].toLowerCase();
+          if (hText.indexOf('ชื่อ') !== -1 || hText.indexOf('name') !== -1) {
+            nameColIndex = col;
+          }
+          if (hText.indexOf('วัน') !== -1 || hText.indexOf('date') !== -1) {
+            dateColIndex = col;
+          }
+          if (hText.indexOf('เวร') !== -1 || hText.indexOf('หน้าที่') !== -1 || hText.indexOf('role') !== -1 || hText.indexOf('type') !== -1) {
+            typeColIndex = col;
+          }
+          if (hText.indexOf('หมายเหตุ') !== -1 || hText.indexOf('note') !== -1 || hText.indexOf('remark') !== -1) {
+            notesColIndex = col;
+          }
+        }
+
+        if (nameColIndex === -1 || dateColIndex === -1 || typeColIndex === -1) {
+          hideLoading();
+          Swal.fire({
+            icon: 'error',
+            title: 'รูปแบบคอลัมน์ไม่ถูกต้อง',
+            text: 'ไฟล์ต้องประกอบด้วยคอลัมน์ ชื่อ, วันที่ปฏิบัติงาน, และประเภทเวร/ภารกิจ',
+            confirmButtonColor: '#2E4F4F'
+          });
+          return;
+        }
+
+        const tbody = document.getElementById('excelPreviewTableBody');
+        tbody.innerHTML = '';
+
+        let readyCount = 0;
+        let errorCount = 0;
+        const recordsToValidate = [];
+
+        for (let rNum = 1; rNum < rows.length; rNum++) {
+          const row = rows[rNum];
+          if (!row || row.length === 0) continue;
+          
+          const rawName = row[nameColIndex] ? String(row[nameColIndex]).trim() : '';
+          const rawDate = row[dateColIndex] ? String(row[dateColIndex]).trim() : '';
+          const rawGuardType = row[typeColIndex] ? String(row[typeColIndex]).trim() : '';
+          const rawNotes = (notesColIndex !== -1 && row[notesColIndex]) ? String(row[notesColIndex]).trim() : '';
+          
+          if (!rawName && !rawDate) continue; 
+
+          let formattedDate = rawDate;
+          
+          // Smart matching: exact clean match, or fallback to partial match if Excel name lacks rank
+          const rawNameClean = cleanName(rawName);
+          let matchedPersonnel = masterPersonnel.find(p => cleanName(p.Name) === rawNameClean);
+          
+          if (!matchedPersonnel && rawNameClean.length >= 4) {
+            matchedPersonnel = masterPersonnel.find(p => {
+              const masterClean = cleanName(p.Name);
+              return masterClean.indexOf(rawNameClean) !== -1 || rawNameClean.indexOf(masterClean) !== -1;
+            });
+          }
+          
+          let isGuardTypeValid = false;
+          let finalWorkType = 'เวรรักษาการณ์';
+          let guardValidationError = '';
+
+          if (!rawGuardType) {
+            guardValidationError = 'ไม่ระบุประเภทเวร/ภารกิจ (คอลัมน์ C)';
+          } else {
+            const normalizedInput = rawGuardType.toLowerCase().replace(/[\s\.\-\:]+/g, '');
+            
+            // 1. Check Guard Duty Subtypes
+            const guardSubtypes = ["เวร สป.5", "เวร ประตู 6", "เสมียนเวร", "นายทหารเวร", "สิบเวรโรงรถ", "สิบเวรกองร้อย"];
+            const matchedSubtype = guardSubtypes.find(st => {
+              const normalizedSt = st.toLowerCase().replace(/[\s\.\-\:]+/g, '');
+              return normalizedSt === normalizedInput;
+            });
+
+            if (matchedSubtype) {
+              isGuardTypeValid = true;
+              finalWorkType = 'เวรรักษาการณ์ - ' + matchedSubtype;
+            } else {
+              // 2. Check Training Keywords (อบรม, สัมมนา)
+              const isTraining = normalizedInput.indexOf('อบรม') !== -1 || normalizedInput.indexOf('สัมมนา') !== -1;
+              if (isTraining) {
+                isGuardTypeValid = true;
+                if (normalizedInput === 'อบรม' || normalizedInput === 'สัมมนา' || normalizedInput === 'อบรมสัมมนา' || normalizedInput === 'อบรม/สัมมนา') {
+                  finalWorkType = 'อบรม/สัมมนา';
+                } else {
+                  let cleanTrainingDesc = rawGuardType.replace(/^(อบรม\/สัมมนา|อบรม|สัมมนา)\s*[\-\:]*\s*/i, '');
+                  finalWorkType = 'อบรม/สัมมนา - ' + cleanTrainingDesc;
+                }
+              } else {
+                // 3. Check Exercise/Drill Keywords (การฝึก, ฝึกภาคสนาม, ฝึกร่วม, ฝึกหน่วย)
+                const isExercise = normalizedInput.indexOf('ฝึก') !== -1;
+                if (isExercise) {
+                  isGuardTypeValid = true;
+                  if (normalizedInput === 'การฝึก' || normalizedInput === 'ฝึก') {
+                    finalWorkType = 'การฝึก';
+                  } else {
+                    let cleanExerciseDesc = rawGuardType.replace(/^การฝึก\s*[\-\:]*\s*/, '');
+                    finalWorkType = 'การฝึก - ' + cleanExerciseDesc;
+                  }
+                } else {
+                // 3. Check Special Mission Keywords (พิเศษ, ช่วยราชการ, ตรวจราชการ, ตรวจงาน, คุมงาน, สนาม)
+                const isSpecial = normalizedInput.indexOf('พิเศษ') !== -1 ||
+                                  normalizedInput.indexOf('ราชการ') !== -1 ||
+                                  normalizedInput.indexOf('สนาม') !== -1 ||
+                                  normalizedInput.indexOf('คุมงาน') !== -1 ||
+                                  normalizedInput.indexOf('ตรวจ') !== -1;
+                if (isSpecial) {
+                  isGuardTypeValid = true;
+                  if (normalizedInput === 'ภารกิจพิเศษ' || normalizedInput === 'พิเศษ' || normalizedInput === 'ราชการ') {
+                    finalWorkType = 'ราชการ';
+                  } else {
+                    let cleanGuardDesc = rawGuardType.replace(/^(ภารกิจพิเศษ|พิเศษ|ราชการ)\s*[\-\:]*\s*/i, '');
+                    finalWorkType = 'ราชการ - ' + cleanGuardDesc;
+                  }
+                } else {
+                  // 4. Check Administration/Correspondence Keywords (ธุรการ, สารบรรณ, เอกสาร)
+                  const isDoc = normalizedInput.indexOf('ธุรการ') !== -1 || normalizedInput.indexOf('สารบรรณ') !== -1 || normalizedInput.indexOf('เอกสาร') !== -1;
+                  if (isDoc) {
+                    isGuardTypeValid = true;
+                    if (normalizedInput === 'ธุรการ' || normalizedInput === 'งานธุรการ' || normalizedInput === 'สารบรรณ' || normalizedInput === 'งานสารบรรณ') {
+                      finalWorkType = 'ธุรการ';
+                    } else {
+                      let cleanDocDesc = rawGuardType.replace(/^(งานธุรการ|ธุรการ|งานสารบรรณ|สารบรรณ)\s*[\-\:]*\s*/i, '');
+                      finalWorkType = 'ธุรการ - ' + cleanDocDesc;
+                    }
+                  } else {
+                    guardValidationError = `ประเภทภารกิจ "${rawGuardType}" ไม่ถูกต้อง (ระบุได้เฉพาะ: ย่อยเวรรักษาการณ์, ราชการ/ช่วยราชการ, อบรม/สัมมนา, การฝึก, หรือธุรการ)`;
+                  }
+                }
+              }
+              }
+            }
+          }
+
+          const recordItem = {
+            Index: rNum,
+            Name: rawName,
+            Work_Date: formattedDate,
+            Position: matchedPersonnel ? matchedPersonnel.Position : '',
+            Department: matchedPersonnel ? matchedPersonnel.Department : '',
+            Work_Type: finalWorkType, 
+            Status: 'อนุมัติแล้ว', 
+            Recorded_By: currentUser ? currentUser.Name : 'System',
+            Notes: rawNotes,
+            IsValid: false,
+            ErrorReason: ''
+          };
+
+          if (!rawName) {
+            recordItem.ErrorReason = 'ไม่ระบุชื่อกำลังพล';
+          } else if (!matchedPersonnel) {
+            recordItem.ErrorReason = 'ไม่มีรายชื่อนี้ในทะเบียนกำลังพลหลัก';
+          } else if (!rawDate) {
+            recordItem.ErrorReason = 'ไม่ระบุวันที่ปฏิบัติงาน';
+          } else if (!isGuardTypeValid) {
+            recordItem.ErrorReason = guardValidationError;
+          } else {
+            const dateRegex = /^\d{4}-\d{2}-\d{2}$/;
+            if (!dateRegex.test(formattedDate)) {
+              recordItem.ErrorReason = 'รูปแบบวันที่ผิดกติกา (ต้องเป็น YYYY-MM-DD)';
+            } else {
+              const isDuplicateInDB = allRecords.some(dbRow => 
+                dbRow.Name.trim().toLowerCase() === rawName.toLowerCase() && 
+                dbRow.Work_Date === formattedDate && 
+                dbRow.Status !== 'ยกเลิก'
+              );
+
+              const isDuplicateInCurrentBatch = recordsToValidate.some(batchItem => 
+                batchItem.Name.trim().toLowerCase() === rawName.toLowerCase() && 
+                batchItem.Work_Date === formattedDate
+              );
+
+              if (isDuplicateInDB) {
+                recordItem.ErrorReason = 'กำลังพลมีลงบันทึกภารกิจทับซ้อนในวันนี้แล้ว';
+              } else if (isDuplicateInCurrentBatch) {
+                recordItem.ErrorReason = 'พบข้อมูลซ้ำซ้อนในกลุ่มแถวอัปโหลดเดียวกัน';
+              } else {
+                recordItem.IsValid = true;
+              }
+            }
+          }
+
+          if (recordItem.IsValid) {
+            readyCount++;
+          } else {
+            errorCount++;
+          }
+
+          recordsToValidate.push(recordItem);
+        }
+
+        excelParsedData = recordsToValidate;
+
+        recordsToValidate.forEach(item => {
+          let statusBadge = '';
+          let rowClass = '';
+          
+          if (item.IsValid) {
+            statusBadge = `<span class="preview-status-badge preview-status-ok"><i class="fa-solid fa-check me-1"></i>พร้อมนำเข้า</span>`;
+          } else {
+            statusBadge = `<span class="preview-status-badge preview-status-error" title="${item.ErrorReason}"><i class="fa-solid fa-circle-xmark me-1"></i>พบปัญหา: ${item.ErrorReason}</span>`;
+            rowClass = 'table-danger';
+          }
+
+          tbody.innerHTML += `
+            <tr class="${rowClass}">
+              <td>${item.Index}</td>
+              <td><b>${item.Name}</b></td>
+              <td>
+                ${item.IsValid ? `${item.Position} <br><small class="text-muted">${item.Department}</small>` : '<span class="text-muted">-</span>'}
+              </td>
+              <td><code>${item.Work_Date || 'ไม่มี'}</code></td>
+              <td><span class="badge bg-dark">${item.Work_Type}</span></td>
+              <td>${statusBadge}</td>
+            </tr>
+          `;
+        });
+
+        document.getElementById('excelSummaryLabel').innerText = `พบทั้งหมด ${recordsToValidate.length} รายการ (ผ่านการตรวจสอบ ${readyCount} รายการ, ติดปัญหา ${errorCount} รายการ)`;
+        
+        const confirmBtn = document.getElementById('btnConfirmImport');
+        
+        if (readyCount > 0) {
+          confirmBtn.disabled = false;
+          confirmBtn.innerHTML = `<i class="fa-solid fa-cloud-arrow-up"></i> ยืนยันนำเข้าข้อมูล (${readyCount} รายการ)`;
+        } else {
+          confirmBtn.disabled = true;
+          confirmBtn.innerHTML = `<i class="fa-solid fa-cloud-arrow-up"></i> ยืนยันนำเข้าข้อมูล`;
+        }
+
+        document.getElementById('excelDropZone').style.display = 'none';
+        document.getElementById('excelPreviewContainer').style.display = 'block';
+        
+        hideLoading();
+      } catch (err) {
+        hideLoading();
+        Swal.fire({
+          icon: 'error',
+          title: 'เกิดข้อผิดพลาดในการวิเคราะห์ไฟล์',
+          text: err.message,
+          confirmButtonColor: '#2E4F4F'
+        });
+      }
+    };
+    reader.readAsArrayBuffer(file);
+  }
+
+  function cancelExcelUpload() {
+    excelParsedData = [];
+    document.getElementById('excelFileInput').value = '';
+    document.getElementById('excelDropZone').style.display = 'block';
+    document.getElementById('excelPreviewContainer').style.display = 'none';
+  }
+
+  function submitExcelRecords() {
+    const validRecords = excelParsedData.filter(item => item.IsValid).map(item => {
+      return {
+        Name: item.Name,
+        Position: item.Position,
+        Department: item.Department,
+        Work_Date: item.Work_Date,
+        Work_Type: item.Work_Type,
+        Status: item.Status,
+        Recorded_By: currentUser ? currentUser.Name : 'System',
+        Notes: item.Notes || ""
+      };
+    });
+
+    if (validRecords.length === 0) return;
+
+    showLoading('กำลังนำเข้าข้อมูลเวรรักษาการณ์ลง Google Sheets...');
+
+    google.script.run
+      .withSuccessHandler(function(response) {
+        hideLoading();
+        
+        let skippedText = '';
+        if (response.skippedCount > 0) {
+          skippedText = `<br><br><span class="text-danger">ข้ามการนำเข้า ${response.skippedCount} รายการเนื่องจากวันซ้ำซ้อน:</span><br><small class="text-muted">${response.skippedList.join(', ')}</small>`;
+        }
+
+        Swal.fire({
+          icon: 'success',
+          title: 'นำเข้าสำเร็จ!',
+          html: `บันทึกรายการเวรรักษาการณ์ใหม่สำเร็จ <b>${response.insertedCount}</b> รายการลง Google Sheets${skippedText}`,
+          confirmButtonColor: '#2E4F4F'
+        }).then(() => {
+          cancelExcelUpload();
+          fetchData();
+          switchPage('manage');
+        });
+      })
+      .withFailureHandler(function(error) {
+        hideLoading();
+        Swal.fire({
+          icon: 'error',
+          title: 'เกิดข้อผิดพลาดในการบันทึกข้อมูล',
+          text: error.message,
+          confirmButtonColor: '#2E4F4F'
+        });
+      })
+      .saveBulkRecords(validRecords);
+  }
+
+  // ================= CRUD Actions =================
+
+  function openEditModal(id) {
+    const record = allRecords.find(item => item.ID === id);
+    if (!record) return;
+
+    document.getElementById('editId').value = record.ID;
+    document.getElementById('editName').value = record.Name;
+    document.getElementById('editPosition').value = record.Position;
+    document.getElementById('editDepartment').value = record.Department;
+    document.getElementById('editWorkDate').value = record.Work_Date;
+    document.getElementById('editStatus').value = record.Status;
+    document.getElementById('editNotes').value = record.Notes || '';
+
+    let mainType = record.Work_Type;
+    let subType = '';
+    const dashIndex = record.Work_Type.indexOf(' - ');
+    if (dashIndex !== -1) {
+      mainType = record.Work_Type.substring(0, dashIndex);
+      subType = record.Work_Type.substring(dashIndex + 3);
+    } else if (record.Work_Type === 'เวรรักษาการณ์') {
+      mainType = 'เวรรักษาการณ์';
+      subType = 'เวร สป.5'; 
+    }
+
+    document.getElementById('editWorkType').value = mainType;
+    handleEditWorkTypeChange(mainType, subType);
+
+    const editStatus = document.getElementById('editStatus');
+
+    if (currentRole === 'admin') {
+      editStatus.disabled = false;
+    } else {
+      editStatus.disabled = true;
+    }
+
+    if (!bootstrapEditModal) {
+      bootstrapEditModal = new bootstrap.Modal(document.getElementById('editModal'));
+    }
+    bootstrapEditModal.show();
+  }
+
+  let bootstrapEditModal = null;
+  function handleEditFormSubmit(e) {
+    e.preventDefault();
+
+    const mainWorkType = document.getElementById('editWorkType').value;
+    let finalWorkType = mainWorkType;
+    if (mainWorkType === 'เวรรักษาการณ์') {
+      const sub = document.getElementById('editGuardSubtype').value;
+      if (!sub) {
+        Swal.fire({
+          icon: 'warning',
+          title: 'ข้อมูลไม่ครบถ้วน',
+          text: 'กรุณาเลือกประเภทเวรรักษาการณ์ย่อย',
+          confirmButtonColor: '#2E4F4F'
+        });
+        return;
+      }
+      finalWorkType = 'เวรรักษาการณ์ - ' + sub;
+    }
+
+    const record = {
+      ID: document.getElementById('editId').value,
+      Name: document.getElementById('editName').value.trim(),
+      Position: document.getElementById('editPosition').value.trim(),
+      Department: document.getElementById('editDepartment').value,
+      Work_Date: document.getElementById('editWorkDate').value,
+      Work_Type: finalWorkType,
+      Status: document.getElementById('editStatus').value,
+      Recorded_By: currentUser ? currentUser.Name : 'System',
+      Notes: document.getElementById('editNotes').value.trim()
+    };
+
+    bootstrapEditModal.hide();
+    showLoading('กำลังบันทึกการแก้ไขข้อมูล...');
+
+    google.script.run
+      .withSuccessHandler(function(response) {
+        hideLoading();
+        Swal.fire({
+          icon: 'success',
+          title: 'แก้ไขข้อมูลสำเร็จ!',
+          text: `อัปเดตรายการ ${record.ID} เรียบร้อยแล้ว`,
+          confirmButtonColor: '#2E4F4F'
+        }).then(() => {
+          fetchData();
+        });
+      })
+      .withFailureHandler(function(error) {
+        hideLoading();
+        Swal.fire({
+          icon: 'warning',
+          title: 'ปรับปรุงล้มเหลว',
+          text: error.message,
+          confirmButtonColor: '#E2B659'
+        }).then(() => {
+          bootstrapEditModal.show();
+        });
+      })
+      .updateRecord(record);
+  }
+
+  function approveRecord(id) {
+    Swal.fire({
+      title: 'อนุมัติรายการปฏิบัติงาน?',
+      text: `ต้องการอนุมัติการปฏิบัติภารกิจของรหัสรายการ ${id} หรือไม่`,
+      icon: 'question',
+      showCancelButton: true,
+      confirmButtonColor: '#2E7D32',
+      cancelButtonColor: '#d33',
+      confirmButtonText: 'ใช่, อนุมัติการปฏิบัติงาน',
+      cancelButtonText: 'ยกเลิก'
+    }).then((result) => {
+      if (result.isConfirmed) {
+        showLoading('กำลังบันทึกการอนุมัติ...');
+        google.script.run
+          .withSuccessHandler(function(response) {
+            hideLoading();
+            Swal.fire({
+              icon: 'success',
+              title: 'อนุมัติสำเร็จ!',
+              text: `รหัส ${id} ได้รับการอนุมัติการปฏิบัติงานแล้ว`,
+              confirmButtonColor: '#2E4F4F'
+            }).then(() => {
+              fetchData();
+            });
+          })
+          .withFailureHandler(function(error) {
+            hideLoading();
+            Swal.fire({
+              icon: 'error',
+              title: 'ข้อผิดพลาด',
+              text: error.message,
+              confirmButtonColor: '#2E4F4F'
+            });
+          })
+          .updateStatus(id, 'อนุมัติแล้ว', currentUser ? currentUser.Name : 'System');
+      }
+    });
+  }
+
+  function cancelRecord(id) {
+    Swal.fire({
+      title: 'ยกเลิกรายการจองนี้?',
+      text: `คุณต้องการยกเลิกการจองวันปฏิบัติงาน รหัส ${id} หรือไม่`,
+      icon: 'warning',
+      showCancelButton: true,
+      confirmButtonColor: '#C62828',
+      cancelButtonColor: '#6c757d',
+      confirmButtonText: 'ใช่, ยกเลิกรายการ',
+      cancelButtonText: 'ย้อนกลับ'
+    }).then((result) => {
+      if (result.isConfirmed) {
+        showLoading('กำลังบันทึกการยกเลิก...');
+        const editor = currentUser ? currentUser.Name : 'System';
+        google.script.run
+          .withSuccessHandler(function(response) {
+            hideLoading();
+            Swal.fire({
+              icon: 'success',
+              title: 'ยกเลิกรายการสำเร็จ',
+              text: `รหัส ${id} ถูกปรับสถานะเป็นยกเลิกแล้ว`,
+              confirmButtonColor: '#2E4F4F'
+            }).then(() => {
+              fetchData();
+            });
+          })
+          .withFailureHandler(function(error) {
+            hideLoading();
+            Swal.fire({
+              icon: 'error',
+              title: 'ข้อผิดพลาด',
+              text: error.message,
+              confirmButtonColor: '#2E4F4F'
+            });
+          })
+          .updateStatus(id, 'ยกเลิก', editor);
+      }
+    });
+  }
+
+  function deleteRecord(id) {
+    Swal.fire({
+      title: 'ต้องการลบข้อมูลถาวร?',
+      text: `ข้อมูลรหัส ${id} จะถูกลบออกจากฐานข้อมูล Google Sheets อย่างถาวรและไม่สามารถกู้คืนได้!`,
+      icon: 'error',
+      showCancelButton: true,
+      confirmButtonColor: '#C62828',
+      cancelButtonColor: '#6c757d',
+      confirmButtonText: 'ใช่, ลบข้อมูลถาวร',
+      cancelButtonText: 'ยกเลิก'
+    }).then((result) => {
+      if (result.isConfirmed) {
+        showLoading('กำลังทำการลบข้อมูลจากฐานข้อมูล...');
+        google.script.run
+          .withSuccessHandler(function(response) {
+            hideLoading();
+            Swal.fire({
+              icon: 'success',
+              title: 'ลบข้อมูลเสร็จสิ้น!',
+              text: `รหัสรายการ ${id} ถูกลบออกจากระบบอย่างถาวรแล้ว`,
+              confirmButtonColor: '#2E4F4F'
+            }).then(() => {
+              fetchData();
+            });
+          })
+          .withFailureHandler(function(error) {
+            hideLoading();
+            Swal.fire({
+              icon: 'error',
+              title: 'ข้อผิดพลาดในการลบ',
+              text: error.message,
+              confirmButtonColor: '#2E4F4F'
+            });
+          })
+          .deleteRecord(id);
+      }
+    });
+  }
+
+  // Handle PDF Report
+  function handleReportSubmit(e) {
+    e.preventDefault();
+
+    const filters = {
+      startDate: document.getElementById('reportStartDate').value,
+      endDate: document.getElementById('reportEndDate').value,
+      department: document.getElementById('reportDepartment').value,
+      workType: document.getElementById('reportWorkType').value,
+      status: document.getElementById('reportStatus').value,
+      name: document.getElementById('reportName').value.trim()
+    };
+
+    showLoading('กำลังรวบรวมข้อมูลและจัดพิมพ์รายงาน PDF...');
+
+    google.script.run
+      .withSuccessHandler(function(pdfBase64URI) {
+        hideLoading();
+        Swal.fire({
+          icon: 'success',
+          title: 'จัดทำรายงานเสร็จสิ้น!',
+          text: 'กำลังเปิดและดาวน์โหลดไฟล์ PDF ของท่าน',
+          confirmButtonColor: '#2E4F4F',
+          timer: 2000,
+          timerProgressBar: true
+        });
+
+        const dateStr = getTodayString().replace(/-/g, '');
+        const fileName = `รายงานวันปฏิบัติงานกำลังพล_${dateStr}.pdf`;
+        
+        const link = document.createElement('a');
+        link.href = pdfBase64URI;
+        link.download = fileName;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+      })
+      .withFailureHandler(function(error) {
+        hideLoading();
+        Swal.fire({
+          icon: 'error',
+          title: 'ไม่สามารถออกรายงานได้',
+          text: error.message,
+          confirmButtonColor: '#2E4F4F'
+        });
+      })
+      .generatePDFReport(filters);
+  }
+
+  // Helpers
+  function getTodayString() {
+    const d = new Date();
+    const tzOffset = d.getTimezoneOffset() * 60000;
+    const localISOTime = (new Date(d.getTime() - tzOffset)).toISOString().slice(0, 10);
+    return localISOTime;
+  }
+
+  function formatThaiDate(dateStr) {
+    if (!dateStr) return '';
+    const parts = dateStr.split('-');
+    if (parts.length !== 3) return dateStr;
+    
+    const year = parseInt(parts[0], 10) + 543;
+    const months = [
+      'ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.',
+      'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'
+    ];
+    const month = months[parseInt(parts[1], 10) - 1];
+    const day = parseInt(parts[2], 10);
+    
+    return `${day} ${month} ${year}`;
+  }
+
+  function cleanName(name) {
+    if (!name) return '';
+    let cleaned = name.toString().trim();
+    cleaned = cleaned.replace(/^(พล\.อ\.|พล\.ท\.|พล\.ต\.|พ\.อ\.|พ\.ท\.|พ\.ต\.|ร\.อ\.|ร\.ท\.|ร\.ต\.|จ\.ส\.อ\.|จ\.ส\.ท\.|จ\.ส\.ต\.|ส\.อ\.|ส\.ท\.|ส\.ต\.|พลฯ|พลทหาร|นาย|นางสาว|นาง)\s*/, '');
+    cleaned = cleaned.replace(/[\s\.\-\:_]+/g, '');
+    return cleaned;
+  }
+</script>

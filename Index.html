@@ -1,0 +1,872 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <base target="_top">
+  <meta charset="utf-8">
+  <title>ระบบวันปฏิบัติงานกำลังพล - กองพลทหารช่าง</title>
+  <!-- Bootstrap 5 CSS -->
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+  <!-- Font Awesome 6 -->
+  <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" rel="stylesheet">
+  <!-- SweetAlert2 -->
+  <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
+  <!-- SheetJS (xlsx.full.min.js) for parsing Excel files on client-side -->
+  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+  
+  <!-- Include Styles.html -->
+  <?!= include('Styles'); ?>
+</head>
+<body>
+
+  <!-- Login Overlay Screen -->
+  <div id="loginOverlayScreen" class="login-overlay">
+    <div class="login-card">
+      <div class="login-card-header">
+        <i class="fa-solid fa-shield-halved"></i>
+        <h2 class="login-card-title">ระบบวันปฏิบัติงานกำลังพล</h2>
+        <p class="login-card-subtitle">กองพลทหารช่าง</p>
+      </div>
+      <form id="loginForm" onsubmit="handleLoginSubmit(event)">
+        <!-- Username Input -->
+        <div class="login-input-group">
+          <input type="text" id="loginUsername" class="form-control login-input" placeholder="ชื่อผู้ใช้งาน (Username)" required autocomplete="username">
+          <i class="fa-solid fa-user"></i>
+        </div>
+        <!-- Password Input -->
+        <div class="login-input-group">
+          <input type="password" id="loginPassword" class="form-control login-input" placeholder="รหัสผ่าน (Password)" required autocomplete="current-password">
+          <i class="fa-solid fa-lock"></i>
+        </div>
+        <!-- Submit Button -->
+        <button type="submit" class="btn btn-accent w-100 py-2.5 text-dark fw-bold shadow-sm">
+          <i class="fa-solid fa-right-to-bracket me-1"></i> เข้าสู่ระบบ
+        </button>
+      </form>
+      <div class="text-center mt-3 text-white-50" style="font-size: 11px;">
+     
+      </div>
+    </div>
+  </div>
+
+  <!-- Loading Overlay -->
+  <div id="loadingOverlay" class="loading-overlay">
+    <div class="spinner"></div>
+    <div id="loadingText" class="loading-text">กำลังโหลดข้อมูล...</div>
+  </div>
+
+  <div class="app-container">
+    
+    <!-- Sidebar -->
+    <aside id="sidebar" class="sidebar">
+      <div class="sidebar-header">
+        <i class="fa-solid fa-helmet-safety"></i>
+        <h1 class="sidebar-title">
+          ระบบวันปฏิบัติงานกำลังพล
+          <span>กองพลทหารช่าง</span>
+        </h1>
+      </div>
+      
+      <!-- User Profile Card (Real Authentication) -->
+      <div class="user-role-section">
+        <label><i class="fa-solid fa-user-shield me-1" id="profileRoleIcon"></i> ระดับสิทธิ์เข้าใช้งาน</label>
+        <div id="mockUserName" class="text-white fw-bold mb-1">
+          -
+        </div>
+        <div id="profilePositionText" class="text-white-50 small">
+          -
+        </div>
+      </div>
+      
+      <!-- Sidebar Menu -->
+      <ul class="sidebar-menu">
+        <li class="sidebar-menu-item active" data-target="dashboard">
+          <a href="#" class="sidebar-menu-link" onclick="event.preventDefault(); switchPage('dashboard')">
+            <i class="fa-solid fa-chart-line"></i>
+            <span>Dashboard สรุปภาพรวม</span>
+          </a>
+        </li>
+        <li class="sidebar-menu-item" data-target="calendar">
+          <a href="#" class="sidebar-menu-link" onclick="event.preventDefault(); switchPage('calendar')">
+            <i class="fa-solid fa-calendar-days"></i>
+            <span>สรุปปฏิทินรายเดือน</span>
+          </a>
+        </li>
+        <li class="sidebar-menu-item" data-target="booking">
+          <a href="#" class="sidebar-menu-link" onclick="event.preventDefault(); switchPage('booking')">
+            <i class="fa-solid fa-calendar-plus"></i>
+            <span>บันทึก/จองวันปฏิบัติงาน</span>
+          </a>
+        </li>
+        <li class="sidebar-menu-item" data-target="excel">
+          <a href="#" class="sidebar-menu-link" onclick="event.preventDefault(); switchPage('excel')">
+            <i class="fa-solid fa-file-excel"></i>
+            <span>นำเข้าเวร (Excel)</span>
+          </a>
+        </li>
+        <li class="sidebar-menu-item" data-target="manage">
+          <a href="#" class="sidebar-menu-link" onclick="event.preventDefault(); switchPage('manage')">
+            <i class="fa-solid fa-clipboard-list"></i>
+            <span id="manageMenuText">ประวัติและสถานะของฉัน</span>
+          </a>
+        </li>
+        <li class="sidebar-menu-item admin-only" data-target="report" style="display: none;">
+          <a href="#" class="sidebar-menu-link" onclick="event.preventDefault(); switchPage('report')">
+            <i class="fa-solid fa-file-pdf"></i>
+            <span>ออกรายงาน (PDF)</span>
+          </a>
+        </li>
+      </ul>
+
+      <!-- Logout Button -->
+      <div class="sidebar-logout-container">
+        <button class="btn-logout" onclick="handleLogout()">
+          <i class="fa-solid fa-right-from-bracket"></i>
+          <span>ออกจากระบบ</span>
+        </button>
+      </div>
+      
+      <div class="sidebar-footer">
+        <div>กองพลทหารช่าง &copy; 2026</div>
+        <div class="text-white-50 small mt-1">Google Apps Script Web App</div>
+      </div>
+    </aside>
+
+    <!-- Top Bar for Mobile -->
+    <div class="topbar w-100">
+      <button class="mobile-toggle-btn" onclick="toggleSidebar()">
+        <i class="fa-solid fa-bars"></i>
+      </button>
+      <div class="text-center">
+        <span class="fw-bold d-block" style="font-size: 14px;">ระบบวันปฏิบัติงานกำลังพล</span>
+        <span class="text-white-50" style="font-size: 11px;">กองพลทหารช่าง</span>
+      </div>
+      <div style="width: 24px;"></div>
+    </div>
+
+    <!-- Main Content -->
+    <main class="main-content">
+      
+      <!-- ================= PAGE: DASHBOARD ================= -->
+      <section id="dashboard-page" class="page-section">
+        <div class="page-header-container">
+          <div>
+            <h2 class="page-title"><i class="fa-solid fa-chart-pie"></i> Dashboard สรุปข้อมูลปฏิบัติงาน</h2>
+            <div class="page-subtitle">แสดงสถิติภาพรวมและการปฏิบัติภารกิจของกำลังพล</div>
+          </div>
+        </div>
+
+        <!-- Dashboard Stat Cards -->
+        <div class="row g-4 mb-4">
+          <div class="col-12 col-sm-6 col-xl-3">
+            <div class="stat-card card-primary">
+              <div class="stat-card-info">
+                <h3 id="statTodayCount">0</h3>
+                <p>ปฏิบัติงานวันนี้</p>
+              </div>
+              <div class="stat-card-icon">
+                <i class="fa-solid fa-user-check"></i>
+              </div>
+            </div>
+          </div>
+          <div class="col-12 col-sm-6 col-xl-3">
+            <div class="stat-card card-accent">
+              <div class="stat-card-info">
+                <h3 id="statFutureCount">0</h3>
+                <p>จองล่วงหน้า</p>
+              </div>
+              <div class="stat-card-icon">
+                <i class="fa-solid fa-calendar-days"></i>
+              </div>
+            </div>
+          </div>
+          <div class="col-12 col-sm-6 col-xl-3">
+            <div class="stat-card card-warning">
+              <div class="stat-card-info">
+                <h3 id="statPendingCount">0</h3>
+                <p>รอการอนุมัติ</p>
+              </div>
+              <div class="stat-card-icon">
+                <i class="fa-solid fa-clock-rotate-left"></i>
+              </div>
+            </div>
+          </div>
+          <div class="col-12 col-sm-6 col-xl-3">
+            <div class="stat-card card-success">
+              <div class="stat-card-info">
+                <h3 id="statTotalCount">0</h3>
+                <p>รวมรายการทั้งหมด</p>
+              </div>
+              <div class="stat-card-icon">
+                <i class="fa-solid fa-database"></i>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Second Row: Today's List & Breakdown -->
+        <div class="row g-4">
+          <!-- Today's List -->
+          <div class="col-12 col-xl-7">
+            <div class="military-card h-100">
+              <div class="military-card-header">
+                <h3 class="military-card-title">
+                  <i class="fa-solid fa-people-carry-box"></i> กำลังพลปฏิบัติงานวันนี้ (<span id="todayLabel"></span>)
+                </h3>
+              </div>
+              <div class="military-card-body p-0">
+                <div class="table-responsive">
+                  <table class="table military-table align-middle">
+                    <thead>
+                      <tr>
+                        <th>ลำดับ</th>
+                        <th>ชื่อ-สกุล</th>
+                        <th>สังกัด</th>
+                        <th>ประเภทภารกิจ</th>
+                        <th>สถานะ</th>
+                      </tr>
+                    </thead>
+                    <tbody id="todayListTableBody">
+                      <tr>
+                        <td colspan="5" class="text-center py-4 text-muted">กำลังดึงข้อมูล...</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Mission Breakdown -->
+          <div class="col-12 col-xl-5">
+            <div class="military-card h-100">
+              <div class="military-card-header">
+                <h3 class="military-card-title">
+                  <i class="fa-solid fa-chart-bar"></i> สถิติแยกตามประเภทงาน
+                </h3>
+              </div>
+              <div class="military-card-body">
+                <div id="workBreakdownList">
+                  <div class="text-center py-4 text-muted">กำลังคำนวณข้อมูล...</div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================= PAGE: MONTHLY SUMMARY CALENDAR ================= -->
+      <section id="calendar-page" class="page-section" style="display: none;">
+        <div class="page-header-container">
+          <div>
+            <h2 class="page-title"><i class="fa-solid fa-calendar-days"></i> สรุปวันปฏิบัติงานรายเดือน</h2>
+            <div class="page-subtitle">แสดงปฏิทินปฏิบัติภารกิจและการจัดเวรของกำลังพล</div>
+          </div>
+        </div>
+
+        <div class="calendar-container">
+          <div class="calendar-header">
+            <div class="d-flex align-items-center gap-3">
+              <button class="btn btn-outline-military px-3" onclick="navigateCalendar(-1)">
+                <i class="fa-solid fa-chevron-left"></i>
+              </button>
+              <h4 id="calendarMonthYearLabel" class="m-0 fw-bold text-dark" style="min-width: 150px; text-align: center;">-</h4>
+              <button class="btn btn-outline-military px-3" onclick="navigateCalendar(1)">
+                <i class="fa-solid fa-chevron-right"></i>
+              </button>
+            </div>
+            
+            <div class="d-flex gap-2">
+              <select id="calendarMonthSelect" class="form-select form-select-sm" style="width: 120px;" onchange="handleCalendarFilterChange()">
+                <option value="0">มกราคม</option>
+                <option value="1">กุมภาพันธ์</option>
+                <option value="2">มีนาคม</option>
+                <option value="3">เมษายน</option>
+                <option value="4">พฤษภาคม</option>
+                <option value="5">มิถุนายน</option>
+                <option value="6">กรกฎาคม</option>
+                <option value="7">สิงหาคม</option>
+                <option value="8">กันยายน</option>
+                <option value="9">ตุลาคม</option>
+                <option value="10">พฤศจิกายน</option>
+                <option value="11">ธันวาคม</option>
+              </select>
+              <select id="calendarYearSelect" class="form-select form-select-sm" style="width: 100px;" onchange="handleCalendarFilterChange()">
+                <!-- years will populate dynamically -->
+              </select>
+              <button class="btn btn-sm btn-military" onclick="renderCalendar()"><i class="fa-solid fa-arrows-rotate"></i></button>
+            </div>
+          </div>
+
+          <!-- Color Legends -->
+          <div class="d-flex flex-wrap gap-3 mb-3 small text-muted">
+            <span class="d-flex align-items-center gap-1"><i class="fa-solid fa-circle text-success" style="color: var(--primary-color) !important;"></i> เวรรักษาการณ์</span>
+            <span class="d-flex align-items-center gap-1"><i class="fa-solid fa-circle" style="color: var(--secondary-color) !important;"></i> งานช่าง/ซ่อมบำรุง</span>
+            <span class="d-flex align-items-center gap-1"><i class="fa-solid fa-circle" style="color: var(--accent-color) !important;"></i> ราชการ</span>
+            <span class="d-flex align-items-center gap-1"><i class="fa-solid fa-circle" style="color: var(--danger-color) !important;"></i> ธุรการ</span>
+            <span class="d-flex align-items-center gap-1"><i class="fa-solid fa-circle" style="color: #3182ce !important;"></i> อบรม/สัมมนา</span>
+            <span class="d-flex align-items-center gap-1"><i class="fa-solid fa-circle" style="color: #6A1B9A !important;"></i> การฝึก</span>
+          </div>
+
+          <!-- Calendar Grid -->
+          <div class="calendar-grid" id="calendarGrid">
+            <!-- Headers and days will be drawn dynamically -->
+          </div>
+        </div>
+      </section>
+
+      <!-- ================= PAGE: BOOKING FORM ================= -->
+      <section id="booking-page" class="page-section" style="display: none;">
+        <div class="page-header-container">
+          <div>
+            <h2 class="page-title"><i class="fa-solid fa-calendar-plus"></i> บันทึกและจองวันปฏิบัติงานล่วงหน้า</h2>
+            <div class="page-subtitle">กรอกรายละเอียดเพื่อจองและบันทึกวันปฏิบัติงานของกำลังพล</div>
+          </div>
+        </div>
+
+        <div class="row">
+          <div class="col-12 col-lg-8 mx-auto">
+            <div class="military-card">
+              <div class="military-card-header">
+                <h3 class="military-card-title">
+                  <i class="fa-solid fa-file-signature"></i> แบบฟอร์มบันทึกข้อมูล
+                </h3>
+                <span class="badge bg-secondary text-white small" id="formRoleBadge">สิทธิ์กำลังพลทั่วไป</span>
+              </div>
+              <div class="military-card-body">
+                <form id="bookingForm" onsubmit="handleFormSubmit(event)">
+                  <div class="row g-3">
+                    
+                    <!-- Work Date Picker FIRST (Since it filters the names dropdown) -->
+                    <div class="col-12">
+                      <label for="inputWorkDate" class="form-label fw-bold">1. เลือกวันที่ปฏิบัติงาน <span class="text-danger">*</span></label>
+                      <input type="date" class="form-control" id="inputWorkDate" required onchange="handleBookingDateChange(this.value)">
+                      
+                      <!-- Availability Info bar -->
+                      <div id="availabilityInfo" class="info-bar mt-2">
+                        <i class="fa-solid fa-spinner fa-spin me-1"></i> กำลังตรวจวิเคราะห์ยอดกำลังพลว่าง...
+                      </div>
+                    </div>
+
+                    <!-- Name Selector Dropdown (Searchable) -->
+                    <div class="col-12 col-md-6">
+                      <label for="nameDropdownBtn" class="form-label fw-bold">2. ชื่อกำลังพล (เฉพาะคนที่เป็นอิสระ/ว่าง) <span class="text-danger">*</span></label>
+                      <div class="dropdown">
+                        <button class="btn btn-white border w-100 text-start dropdown-toggle d-flex justify-content-between align-items-center form-control" type="button" id="nameDropdownBtn" data-bs-toggle="dropdown" data-bs-auto-close="outside" aria-expanded="false" style="background-color: #ffffff;">
+                          -- เลือกรายชื่อกำลังพล --
+                        </button>
+                        <div class="dropdown-menu w-100 p-2 shadow" aria-labelledby="nameDropdownBtn" style="max-height: 280px; overflow-y: auto;">
+                          <div class="input-group input-group-sm mb-2">
+                            <span class="input-group-text bg-light"><i class="fa-solid fa-magnifying-glass text-muted"></i></span>
+                            <input type="text" class="form-control" id="nameSearchInput" placeholder="พิมพ์ชื่อ หรือยศเพื่อค้นหา..." oninput="filterNameDropdown(this.value)">
+                          </div>
+                          <div id="nameDropdownOptions">
+                            <!-- populated dynamically -->
+                            <div class="text-center py-2 text-muted small">กรุณาเลือกวันที่ก่อน</div>
+                          </div>
+                        </div>
+                      </div>
+                      <input type="hidden" id="selectName" required>
+                    </div>
+                    
+                    <!-- Position Input (Auto-filled) -->
+                    <div class="col-12 col-md-6">
+                      <label for="inputPosition" class="form-label">ตำแหน่งปฏิบัติงาน</label>
+                      <input type="text" class="form-control" id="inputPosition" readonly placeholder="ระบบดึงข้อมูลตำแหน่งอัตโนมัติ">
+                    </div>
+
+                    <!-- Department Input (Auto-filled) -->
+                    <div class="col-12 col-md-6">
+                      <label for="selectDepartment" class="form-label">สังกัดหน่วย</label>
+                      <input type="text" class="form-control" id="selectDepartment" readonly placeholder="ระบบดึงข้อมูลสังกัดอัตโนมัติ">
+                    </div>
+
+                    <!-- Work Type Select -->
+                    <div class="col-12 col-md-6">
+                      <label for="selectWorkType" class="form-label fw-bold">3. ประเภทภารกิจ/งาน <span class="text-danger">*</span></label>
+                      <select class="form-select" id="selectWorkType" required onchange="handleBookingWorkTypeChange(this.value)">
+                        <option value="" disabled selected>-- เลือกประเภทงาน --</option>
+                        <option value="เวรรักษาการณ์">เวรรักษาการณ์ (รักษาความปลอดภัย)</option>
+                        <option value="งานช่าง/ซ่อมบำรุง">งานช่าง / งานก่อสร้าง / ซ่อมบำรุง</option>
+                        <option value="ราชการ">ราชการ / ตรวจราชการ / ช่วยราชการ</option>
+                        <option value="ธุรการ">ธุรการ / งานธุรการเอกสาร</option>
+                        <option value="อบรม/สัมมนา">เข้าประชุม / อบรม / สัมมนา</option>
+                        <option value="การฝึก">การฝึก / ฝึกภาคสนาม / ฝึกร่วม</option>
+                      </select>
+                    </div>
+
+                    <!-- Guard Subtype Dropdown (shown dynamically) -->
+                    <div class="col-12 col-md-6" id="selectGuardSubtypeContainer" style="display: none;">
+                      <label for="selectGuardSubtype" class="form-label fw-bold text-danger">ประเภทเวรรักษาการณ์ย่อย <span class="text-danger">*</span></label>
+                      <select class="form-select border-danger" id="selectGuardSubtype">
+                        <option value="" disabled selected>-- เลือกประเภทเวรย่อย --</option>
+                        <option value="เวร สป.5">เวร สป.5</option>
+                        <option value="เวร ประตู 6">เวร ประตู 6</option>
+                        <option value="เสมียนเวร">เสมียนเวร</option>
+                        <option value="นายทหารเวร">นายทหารเวร</option>
+                        <option value="สิบเวรโรงรถ">สิบเวรโรงรถ</option>
+                        <option value="สิบเวรกองร้อย">สิบเวรกองร้อย</option>
+                      </select>
+                    </div>
+
+                    <!-- Status Select -->
+                    <div class="col-12 col-md-6">
+                      <label for="selectStatus" class="form-label">สถานะรายการ</label>
+                      <select class="form-select" id="selectStatus" disabled>
+                        <option value="รอดำเนินการ" selected>รอดำเนินการ</option>
+                        <option value="อนุมัติแล้ว">อนุมัติแล้ว</option>
+                        <option value="ยกเลิก">ยกเลิกรายการ</option>
+                      </select>
+                    </div>
+
+                    <!-- Remarks/Notes -->
+                    <div class="col-12">
+                      <label for="inputNotes" class="form-label fw-bold">หมายเหตุเพิ่มเติม</label>
+                      <input type="text" class="form-control" id="inputNotes" placeholder="ระบุรายละเอียดเพิ่มเติม เช่น ช่วยราชการหน่วยใด, โครงการฝึกใด, หรือข้อมูลเวรย่อยอื่น ๆ (ถ้ามี)">
+                    </div>
+
+                    <hr class="my-4">
+
+                    <!-- Actions -->
+                    <div class="col-12 d-flex justify-content-end gap-2">
+                      <button type="button" class="btn btn-light border" onclick="resetBookingForm()">
+                        <i class="fa-solid fa-rotate-left"></i> ล้างแบบฟอร์ม
+                      </button>
+                      <button type="submit" class="btn btn-accent text-dark fw-bold">
+                        <i class="fa-solid fa-floppy-disk"></i> บันทึกข้อมูล
+                      </button>
+                    </div>
+
+                  </div>
+                </form>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================= PAGE: EXCEL UPLOAD ================= -->
+      <section id="excel-page" class="page-section" style="display: none;">
+        <div class="page-header-container">
+          <div>
+            <h2 class="page-title"><i class="fa-solid fa-file-excel"></i> นำเข้าเวรรักษาการณ์ด้วยไฟล์ Excel</h2>
+            <div class="page-subtitle">จัดทำข้อมูลใน Excel แล้วอัปโหลดบันทึกเวรรักษาการณ์แบบเป็นกลุ่ม (Bulk Import)</div>
+          </div>
+        </div>
+
+        <div class="row">
+          <div class="col-12 col-xl-10 mx-auto">
+            
+            <!-- Excel Guide Card -->
+            <div class="military-card mb-4">
+              <div class="military-card-header bg-light">
+                <h4 class="military-card-title text-dark">
+                  <i class="fa-solid fa-circle-info text-primary"></i> โครงสร้างไฟล์ Excel และวิธีการเตรียมข้อมูล
+                </h4>
+              </div>
+              <div class="military-card-body pb-2">
+                <p class="small text-muted">กรุณาจัดเตรียมไฟล์ Excel (.xlsx) ให้มีโครงสร้างคอลัมน์ในแถวแรก (Header) ดังนี้:</p>
+                <div class="table-responsive mb-3" style="max-width: 600px;">
+                  <table class="table table-bordered table-sm text-center small">
+                    <thead class="table-dark">
+                      <tr>
+                        <th>คอลัมน์ A</th>
+                        <th>คอลัมน์ B</th>
+                        <th>คอลัมน์ C</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr>
+                        <td><b>ชื่อ-นามสกุล</b></td>
+                        <td><b>วันที่</b></td>
+                        <td><b>ประเภทเวร</b></td>
+                      </tr>
+                      <tr class="text-muted">
+                        <td>จ.ส.อ. สมเกียรติ รักดี</td>
+                        <td>2026-06-30</td>
+                        <td>เสมียนเวร</td>
+                      </tr>
+                      <tr class="text-muted">
+                        <td>ส.อ. วิชัย ใจซื่อ</td>
+                        <td>2026-06-30</td>
+                        <td>เวร สป.5</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+                <div class="alert alert-warning py-2 px-3 small border-0 d-inline-block">
+                  <i class="fa-solid fa-triangle-exclamation me-1"></i> <b>หมายเหตุ:</b> คอลัมน์ C "ประเภทเวร/ภารกิจ" ต้องระบุเป็นประเภทเวรย่อย (เช่น <b>เสมียนเวร, เวร สป.5, เวร ประตู 6, นายทหารเวร, สิบเวรโรงรถ, สิบเวรกองร้อย</b>) หรือระบุกลุ่ม <b>ราชการ</b> (เช่น <i>ราชการ, ช่วยราชการ, ตรวจงาน</i>) หรือระบุกลุ่ม <b>อบรม/สัมมนา</b> (เช่น <i>อบรม, สัมมนา</i>) หรือระบุกลุ่ม <b>การฝึก</b> (เช่น <i>การฝึก, ฝึกภาคสนาม, ฝึกร่วม, ฝึกหน่วย</i>) หรือระบุกลุ่ม <b>ธุรการ</b> (เช่น <i>ธุรการ, สารบรรณ, งานธุรการ</i>) ระบบจะคัดกรองนำเข้าข้อมูลให้อย่างถูกต้อง
+                </div>
+              </div>
+            </div>
+
+            <!-- Upload Area Card -->
+            <div class="military-card">
+              <div class="military-card-body">
+                
+                <!-- Dropzone Area -->
+                <div id="excelDropZone" class="upload-zone" onclick="triggerFileSelect()">
+                  <i class="fa-solid fa-cloud-arrow-up"></i>
+                  <h4 class="upload-zone-title">ลากไฟล์ Excel (.xlsx) มาวางที่นี่ หรือคลิกเพื่อเลือกไฟล์</h4>
+                  <p class="text-muted small">รองรับเฉพาะไฟล์ Excel (.xlsx หรือ .xls) หรือ CSV เท่านั้น</p>
+                  <input type="file" id="excelFileInput" style="display: none;" accept=".xlsx, .xls, .csv" onchange="handleExcelFileSelect(event)">
+                </div>
+
+                <!-- Preview Container (Hidden initially) -->
+                <div id="excelPreviewContainer" style="display: none;">
+                  <h5 class="fw-bold mb-3 text-primary border-bottom pb-2"><i class="fa-solid fa-file-invoice me-1"></i> ตารางตรวจสอบข้อมูลนำเข้าล่วงหน้า (Preview)</h5>
+                  
+                  <div class="table-responsive mb-4" style="max-height: 400px; overflow-y: auto;">
+                    <table class="table table-striped table-bordered align-middle small">
+                      <thead class="table-dark sticky-top">
+                        <tr>
+                          <th style="width: 5%;">ลำดับ</th>
+                          <th style="width: 25%;">ชื่อ-นามสกุล</th>
+                          <th style="width: 20%;">ตำแหน่ง / สังกัด (จากระบบ)</th>
+                          <th style="width: 15%;">วันที่ปฏิบัติงาน</th>
+                          <th style="width: 15%;">ภารกิจ</th>
+                          <th style="width: 20%;">สถานะความพร้อม</th>
+                        </tr>
+                      </thead>
+                      <tbody id="excelPreviewTableBody">
+                        <!-- rows inserted dynamically -->
+                      </tbody>
+                    </table>
+                  </div>
+
+                  <div class="d-flex justify-content-between align-items-center">
+                    <span class="text-muted small" id="excelSummaryLabel">พบรายการนำเข้า 0 รายการ (สามารถผ่านการตรวจสอบได้ 0 รายการ)</span>
+                    
+                    <div class="d-flex gap-2">
+                      <button type="button" class="btn btn-light border" onclick="cancelExcelUpload()">
+                        ยกเลิก
+                      </button>
+                      <button type="button" id="btnConfirmImport" class="btn btn-military" disabled onclick="submitExcelRecords()">
+                        <i class="fa-solid fa-cloud-arrow-up"></i> ยืนยันบันทึกข้อมูลนำเข้า
+                      </button>
+                    </div>
+                  </div>
+
+                </div>
+
+              </div>
+            </div>
+
+          </div>
+        </div>
+      </section>
+
+      <!-- ================= PAGE: MANAGE DATA (CRUD) ================= -->
+      <section id="manage-page" class="page-section" style="display: none;">
+        <div class="page-header-container">
+          <div>
+            <h2 class="page-title" id="managePageTitle"><i class="fa-solid fa-clipboard-list"></i> จัดการข้อมูลและประวัติการปฏิบัติงาน</h2>
+            <div class="page-subtitle" id="managePageSubtitle">แสดงประวัติ ค้นหา คัดกรอง และจัดการแก้ไขข้อมูลทั้งหมด</div>
+          </div>
+          <button class="btn btn-military shadow-sm" onclick="switchPage('booking')">
+            <i class="fa-solid fa-plus"></i> เพิ่มบันทึกใหม่
+          </button>
+        </div>
+
+        <!-- Filter Panel -->
+        <div class="filter-panel shadow-sm mb-4">
+          <div class="row g-3">
+            <div class="col-12 col-sm-6 col-lg-3">
+              <label for="filterSearch" class="form-label small mb-1 fw-bold text-muted">ค้นหาจาก ชื่อ-สกุล</label>
+              <div class="input-group">
+                <span class="input-group-text bg-white border-end-0"><i class="fa-solid fa-magnifying-glass text-muted"></i></span>
+                <input type="text" class="form-control border-start-0 ps-0" id="filterSearch" placeholder="พิมพ์ชื่อเพื่อค้นหา..." oninput="applyFilters()">
+              </div>
+            </div>
+            <div class="col-12 col-sm-6 col-lg-2">
+              <label for="filterDepartment" class="form-label small mb-1 fw-bold text-muted">สังกัดหน่วย</label>
+              <select class="form-select" id="filterDepartment" onchange="applyFilters()">
+                <option value="">ทั้งหมด</option>
+                <option value="กองร้อยช่างบริการ">กองร้อยช่างบริการ</option>
+                <option value="กองร้อยช่างก่อสร้าง">กองร้อยช่างก่อสร้าง</option>
+                <option value="กองร้อยช่างสนับสนุนการรบ">กองร้อยช่างสนับสนุนการรบ</option>
+                <option value="กองร้อยช่างสะพาน">กองร้อยช่างสะพาน</option>
+                <option value="กองบังคับการ">กองบังคับการ</option>
+              </select>
+            </div>
+            <div class="col-12 col-sm-6 col-lg-2">
+              <label for="filterWorkType" class="form-label small mb-1 fw-bold text-muted">ประเภทภารกิจ</label>
+              <select class="form-select" id="filterWorkType" onchange="applyFilters()">
+                <option value="">ทั้งหมด</option>
+                <option value="เวรรักษาการณ์">เวรรักษาการณ์</option>
+                <option value="งานช่าง/ซ่อมบำรุง">งานช่าง/ซ่อมบำรุง</option>
+                <option value="ราชการ">ราชการ</option>
+                <option value="ธุรการ">ธุรการ</option>
+                <option value="อบรม/สัมมนา">อบรม/สัมมนา</option>
+                <option value="การฝึก">การฝึก</option>
+              </select>
+            </div>
+            <div class="col-12 col-sm-6 col-lg-2">
+              <label for="filterStatus" class="form-label small mb-1 fw-bold text-muted">สถานะ</label>
+              <select class="form-select" id="filterStatus" onchange="applyFilters()">
+                <option value="">ทั้งหมด</option>
+                <option value="อนุมัติแล้ว">อนุมัติแล้ว</option>
+                <option value="รอดำเนินการ">รอดำเนินการ</option>
+                <option value="ยกเลิก">ยกเลิก</option>
+              </select>
+            </div>
+            <div class="col-12 col-sm-6 col-lg-3">
+              <label for="filterDate" class="form-label small mb-1 fw-bold text-muted">วันที่ปฏิบัติงาน</label>
+              <input type="date" class="form-control" id="filterDate" onchange="applyFilters()">
+            </div>
+          </div>
+        </div>
+
+        <!-- Table Card -->
+        <div class="military-card">
+          <div class="military-card-body p-0">
+            <div class="table-responsive">
+              <table class="table military-table align-middle">
+                <thead>
+                  <tr>
+                    <th style="width: 5%;">ลำดับ</th>
+                    <th style="width: 10%;">รหัสรายการ</th>
+                    <th style="width: 25%;">ยศ-ชื่อ-สกุล / ตำแหน่ง</th>
+                    <th style="width: 15%;">สังกัดหน่วย</th>
+                    <th style="width: 15%;">วันที่ปฏิบัติงาน</th>
+                    <th style="width: 15%;">ประเภทภารกิจ</th>
+                    <th style="width: 10%;">สถานะ</th>
+                    <th style="width: 15%; text-align: center;">เครื่องมือ</th>
+                  </tr>
+                </thead>
+                <tbody id="recordsTableBody">
+                  <tr>
+                    <td colspan="8" class="text-center py-4 text-muted">ไม่พบข้อมูลการปฏิบัติงาน</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+          <div class="card-footer bg-light py-3 border-0 d-flex justify-content-between align-items-center">
+            <span class="text-muted small" id="tableRecordCount">แสดงทั้งหมด 0 รายการ</span>
+            <button class="btn btn-sm btn-outline-secondary" onclick="resetFilters()"><i class="fa-solid fa-arrows-rotate me-1"></i>ล้างเงื่อนไขทั้งหมด</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================= PAGE: REPORT (PDF) ================= -->
+      <section id="report-page" class="page-section" style="display: none;">
+        <div class="page-header-container">
+          <div>
+            <h2 class="page-title"><i class="fa-solid fa-file-pdf"></i> ศูนย์ออกรายงานทางทหาร (PDF)</h2>
+            <div class="page-subtitle">สิทธิ์เฉพาะผู้ดูแลระบบ ในการพิมพ์รายงานและสรุปแผนการปฏิบัติภารกิจ</div>
+          </div>
+        </div>
+
+        <div class="row">
+          <div class="col-12 col-lg-8 mx-auto">
+            <div class="military-card">
+              <div class="military-card-header">
+                <h3 class="military-card-title">
+                  <i class="fa-solid fa-sliders"></i> กำหนดเงื่อนไขตัวกรองในรายงาน PDF
+                </h3>
+              </div>
+              <div class="military-card-body">
+                <form id="reportForm" onsubmit="handleReportSubmit(event)">
+                  <div class="row g-3">
+                    
+                    <div class="col-12 col-md-6">
+                      <label for="reportStartDate" class="form-label fw-bold">ตั้งแต่วันที่</label>
+                      <input type="date" class="form-control" id="reportStartDate">
+                    </div>
+                    <div class="col-12 col-md-6">
+                      <label for="reportEndDate" class="form-label fw-bold">ถึงวันที่</label>
+                      <input type="date" class="form-control" id="reportEndDate">
+                    </div>
+
+                    <div class="col-12 col-md-6">
+                      <label for="reportDepartment" class="form-label fw-bold">สังกัดหน่วยงาน</label>
+                      <select class="form-select" id="reportDepartment">
+                        <option value="" selected>-- ทั้งหมด (ทุกหน่วยสังกัด) --</option>
+                        <option value="กองร้อยช่างบริการ">กองร้อยช่างบริการ (ช.บ.)</option>
+                        <option value="กองร้อยช่างก่อสร้าง">กองร้อยช่างก่อสร้าง (ช.ก.)</option>
+                        <option value="กองร้อยช่างสนับสนุนการรบ">กองร้อยช่างสนับสนุนการรบ (ช.ส.)</option>
+                        <option value="กองร้อยช่างสะพาน">กองร้อยช่างสะพาน (ช.สพ.)</option>
+                        <option value="กองบังคับการ">กองบังคับการ (บก.พล.)</option>
+                      </select>
+                    </div>
+
+                    <div class="col-12 col-md-6">
+                      <label for="reportWorkType" class="form-label fw-bold">ประเภทภารกิจ</label>
+                      <select class="form-select" id="reportWorkType">
+                        <option value="" selected>-- ทั้งหมด (ทุกประเภทงาน) --</option>
+                        <option value="เวรรักษาการณ์">เวรรักษาการณ์ (รักษาความปลอดภัย)</option>
+                        <option value="งานช่าง/ซ่อมบำรุง">งานช่าง / งานก่อสร้าง / ซ่อมบำรุง</option>
+                        <option value="ราชการ">ราชการ / ตรวจราชการ / ช่วยราชการ</option>
+                        <option value="ธุรการ">ธุรการ / งานธุรการเอกสาร</option>
+                        <option value="อบรม/สัมมนา">เข้าประชุม / อบรม / สัมมนา</option>
+                        <option value="การฝึก">การฝึก / ฝึกภาคสนาม / ฝึกร่วม</option>
+                      </select>
+                    </div>
+
+                    <div class="col-12 col-md-6">
+                      <label for="reportStatus" class="form-label fw-bold">สถานะ</label>
+                      <select class="form-select" id="reportStatus">
+                        <option value="" selected>-- ทั้งหมด --</option>
+                        <option value="อนุมัติแล้ว">อนุมัติแล้ว</option>
+                        <option value="รอดำเนินการ">รอดำเนินการ</option>
+                        <option value="ยกเลิก">ยกเลิกรายการ</option>
+                      </select>
+                    </div>
+
+                    <div class="col-12 col-md-6">
+                      <label for="reportName" class="form-label fw-bold">ค้นหาเฉพาะกำลังพล (รายบุคคล)</label>
+                      <input type="text" class="form-control" id="reportName" placeholder="พิมพ์ชื่อเพื่อระบุกำลังพล (เว้นว่างไว้หากต้องการดูทุกคน)">
+                    </div>
+
+                    <hr class="my-4">
+
+                    <div class="col-12 d-flex justify-content-center">
+                      <button type="submit" class="btn btn-military btn-lg px-5 shadow">
+                        <i class="fa-solid fa-file-pdf"></i> สร้างและดาวน์โหลดรายงาน PDF
+                      </button>
+                    </div>
+
+                  </div>
+                </form>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+    </main>
+  </div>
+
+  <!-- ================= MODAL: EDIT RECORD ================= -->
+  <div class="modal fade" id="editModal" tabindex="-1" aria-labelledby="editModalLabel" aria-hidden="true">
+    <div class="modal-dialog modal-lg">
+      <div class="modal-content border-0 shadow">
+        <div class="modal-header bg-dark text-white border-bottom border-warning border-2">
+          <h5 class="modal-title" id="editModalLabel">
+            <i class="fa-solid fa-edit text-warning me-2"></i> แก้ไขข้อมูลวันปฏิบัติงานกำลังพล
+          </h5>
+          <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Close"></button>
+        </div>
+        <div class="modal-body p-4">
+          <form id="editForm" onsubmit="handleEditFormSubmit(event)">
+            <!-- Hidden ID -->
+            <input type="hidden" id="editId">
+            
+            <div class="row g-3">
+              <!-- Name Input (Disabled/readonly as we select names from master personnel) -->
+              <div class="col-12 col-md-6">
+                <label for="editName" class="form-label fw-bold">ชื่อกำลังพล</label>
+                <input type="text" class="form-control" id="editName" readonly placeholder="ชื่อกำลังพล">
+              </div>
+              
+              <!-- Position Input -->
+              <div class="col-12 col-md-6">
+                <label for="editPosition" class="form-label">ตำแหน่งปฏิบัติงาน</label>
+                <input type="text" class="form-control" id="editPosition" readonly placeholder="ตำแหน่ง">
+              </div>
+
+              <!-- Department Input -->
+              <div class="col-12 col-md-6">
+                <label for="editDepartment" class="form-label">สังกัดหน่วย</label>
+                <input type="text" class="form-control" id="editDepartment" readonly placeholder="สังกัดหน่วยงาน">
+              </div>
+
+              <!-- Work Type Select -->
+              <div class="col-12 col-md-6">
+                <label for="editWorkType" class="form-label fw-bold">ประเภทภารกิจ/งาน <span class="text-danger">*</span></label>
+                <select class="form-select" id="editWorkType" required onchange="handleEditWorkTypeChange(this.value)">
+                  <option value="เวรรักษาการณ์">เวรรักษาการณ์ (รักษาความปลอดภัย)</option>
+                  <option value="งานช่าง/ซ่อมบำรุง">งานช่าง / งานก่อสร้าง / ซ่อมบำรุง</option>
+                  <option value="ราชการ">ราชการ / ตรวจราชการ / ช่วยราชการ</option>
+                  <option value="ธุรการ">ธุรการ / งานธุรการเอกสาร</option>
+                  <option value="อบรม/สัมมนา">เข้าประชุม / อบรม / สัมมนา</option>
+                  <option value="การฝึก">การฝึก / ฝึกภาคสนาม / ฝึกร่วม</option>
+                </select>
+              </div>
+
+              <!-- Edit Guard Subtype Dropdown (shown dynamically) -->
+              <div class="col-12 col-md-6" id="editGuardSubtypeContainer" style="display: none;">
+                <label for="editGuardSubtype" class="form-label fw-bold text-danger">ประเภทเวรรักษาการณ์ย่อย <span class="text-danger">*</span></label>
+                <select class="form-select border-danger" id="editGuardSubtype">
+                  <option value="เวร สป.5">เวร สป.5</option>
+                  <option value="เวร ประตู 6">เวร ประตู 6</option>
+                  <option value="เสมียนเวร">เสมียนเวร</option>
+                  <option value="นายทหารเวร">นายทหารเวร</option>
+                  <option value="สิบเวรโรงรถ">สิบเวรโรงรถ</option>
+                  <option value="สิบเวรกองร้อย">สิบเวรกองร้อย</option>
+                </select>
+              </div>
+
+              <!-- Work Date Picker -->
+              <div class="col-12 col-md-6">
+                <label for="editWorkDate" class="form-label fw-bold">วันที่ปฏิบัติงาน <span class="text-danger">*</span></label>
+                <input type="date" class="form-control" id="editWorkDate" required>
+              </div>
+
+              <!-- Status Select -->
+              <div class="col-12 col-md-6">
+                <label for="editStatus" class="form-label">สถานะรายการ</label>
+                <select class="form-select" id="editStatus">
+                  <option value="รอดำเนินการ">รอดำเนินการ</option>
+                  <option value="อนุมัติแล้ว">อนุมัติแล้ว</option>
+                  <option value="ยกเลิก">ยกเลิกรายการ</option>
+                </select>
+              </div>
+
+              <!-- Notes Input -->
+              <div class="col-12">
+                <label for="editNotes" class="form-label fw-bold">หมายเหตุเพิ่มเติม</label>
+                <input type="text" class="form-control" id="editNotes" placeholder="ระบุรายละเอียดเพิ่มเติม (ถ้ามี)">
+              </div>
+            </div>
+            
+            <div class="modal-footer px-0 pb-0 mt-4 border-0">
+              <button type="button" class="btn btn-light border" data-bs-dismiss="modal">ยกเลิก</button>
+              <button type="submit" class="btn btn-accent text-dark fw-bold">
+                <i class="fa-solid fa-save"></i> บันทึกการแก้ไข
+              </button>
+            </div>
+          </form>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= MODAL: CALENDAR DAY DETAILS ================= -->
+  <div class="modal fade" id="dayDetailsModal" tabindex="-1" aria-labelledby="dayDetailsModalLabel" aria-hidden="true">
+    <div class="modal-dialog">
+      <div class="modal-content border-0 shadow">
+        <div class="modal-header bg-primary text-white border-bottom border-warning border-2">
+          <h5 class="modal-title" id="dayDetailsModalLabel">
+            <i class="fa-solid fa-calendar-day text-warning me-2"></i> รายละเอียดกำลังพลปฏิบัติงานประจำวัน
+          </h5>
+          <button type="button" class="btn-close btn-close-white" data-bs-dismiss="modal" aria-label="Close"></button>
+        </div>
+        <div class="modal-body p-4">
+          <div class="fw-bold mb-3 fs-5"><i class="fa-regular fa-clock me-1 text-muted"></i> วันที่: <span id="modalSelectedDateText" class="text-primary">-</span></div>
+          <div class="table-responsive">
+            <table class="table table-bordered table-striped align-middle small">
+              <thead class="table-dark">
+                <tr>
+                  <th style="width: 10%;">ลำดับ</th>
+                  <th style="width: 55%;">ยศ - ชื่อ - สกุล / ตำแหน่ง</th>
+                  <th style="width: 35%;">ประเภทภารกิจ</th>
+                </tr>
+              </thead>
+              <tbody id="modalDayPersonnelTableBody">
+                <!-- dynamically loaded -->
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Bootstrap Bundle with Popper JS -->
+  <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+
+  <!-- Include Scripts.html -->
+  <?!= include('Scripts'); ?>
+</body>
+</html>
