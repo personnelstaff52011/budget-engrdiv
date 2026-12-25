@@ -208,10 +208,45 @@ function supabaseFetchAll_(tablePathWithQuery) {
   return allRows;
 }
 
+function getErrorText_(res) {
+  var msg = res.data && res.data.message ? String(res.data.message) : "";
+  var details = res.data && res.data.details ? String(res.data.details) : "";
+  return msg + " " + details + " " + (res.text || "");
+}
+
 function isDuplicateError_(res) {
   if (res.status === 409) return true;
   if (res.data && res.data.code === "23505") return true;
   return false;
+}
+
+function isRecordCodeCollision_(res) {
+  if (!isDuplicateError_(res)) return false;
+  var errText = getErrorText_(res);
+  return errText.indexOf("data_log_record_code_key") !== -1 || errText.indexOf("(record_code)") !== -1;
+}
+
+function isPersonDateDuplicateError_(res) {
+  if (!isDuplicateError_(res)) return false;
+  var errText = getErrorText_(res);
+  return errText.indexOf("idx_data_log_unique_active_person_date") !== -1 || errText.indexOf("work_date") !== -1;
+}
+
+function getNextRecordCodeNumber_() {
+  var rows = supabaseFetchAll_("/rest/v1/data_log?select=record_code");
+  var maxNum = 0;
+  for (var i = 0; i < rows.length; i++) {
+    var m = String(rows[i].record_code || "").match(/^WK-(\d+)$/);
+    if (m) {
+      var n = parseInt(m[1], 10);
+      if (n > maxNum) maxNum = n;
+    }
+  }
+  return maxNum + 1;
+}
+
+function formatRecordCode_(num) {
+  return "WK-" + String(num).padStart(4, "0");
 }
 
 function formatIsoToBangkok_(isoStr) {
@@ -342,15 +377,31 @@ function saveRecord(record) {
     { "Prefer": "return=representation" }
   );
 
+  // หาก record_code (WK-xxxx) ชนเพราะ sequence ยังไม่ตรงกับข้อมูลเดิม ให้คำนวณรหัสใหม่แล้วลองซ้ำ
+  if (!res.ok && isRecordCodeCollision_(res)) {
+    var nextNum = getNextRecordCodeNumber_();
+    for (var attempt = 0; attempt < 5; attempt++) {
+      var retryPayload = Object.assign({}, payload, { record_code: formatRecordCode_(nextNum) });
+      res = supabaseRequest_(
+        "post",
+        "/rest/v1/data_log",
+        retryPayload,
+        { "Prefer": "return=representation" }
+      );
+      if (res.ok || !isRecordCodeCollision_(res)) break;
+      nextNum++;
+    }
+  }
+
   if (!res.ok) {
-    if (isDuplicateError_(res)) {
+    if (isPersonDateDuplicateError_(res)) {
       throw new Error(
         "กำลังพลรายนี้ได้ลงทะเบียนปฏิบัติงานในวันที่ " +
         formatThaiDate(payload.work_date) +
         " แล้ว ไม่สามารถบันทึกงานซ้ำซ้อนในวันเดียวกันได้"
       );
     }
-    throw new Error("บันทึกข้อมูลล้มเหลว (HTTP " + res.status + "): " + res.text);
+    throw new Error("บันทึกข้อมูลล้มเหลว (HTTP " + res.status + "): " + ((res.data && res.data.message) || res.text));
   }
 
   var inserted = Array.isArray(res.data) && res.data.length > 0 ? res.data[0] : null;
@@ -435,8 +486,39 @@ function saveBulkRecords(records) {
       for (var n = 0; n < res.data.length; n++) {
         savedIds.push(res.data[n].record_code);
       }
-    } else if (isDuplicateError_(res)) {
-      // กรณีมีรายการชนพร้อมกันแบบ race condition ให้บันทึกทีละแถวเพื่อข้ามเฉพาะแถวที่ซ้ำ
+    } else if (isRecordCodeCollision_(res)) {
+      var nextNum = getNextRecordCodeNumber_();
+      var numberedChunk = chunk.map(function(item) {
+        return Object.assign({}, item, { record_code: formatRecordCode_(nextNum++) });
+      });
+      var retryRes = supabaseRequest_(
+        "post",
+        "/rest/v1/data_log",
+        numberedChunk,
+        { "Prefer": "return=representation" }
+      );
+      if (retryRes.ok && Array.isArray(retryRes.data)) {
+        for (var rn = 0; rn < retryRes.data.length; rn++) {
+          savedIds.push(retryRes.data[rn].record_code);
+        }
+      } else {
+        for (var rp = 0; rp < numberedChunk.length; rp++) {
+          var singleRetry = supabaseRequest_(
+            "post",
+            "/rest/v1/data_log",
+            numberedChunk[rp],
+            { "Prefer": "return=representation" }
+          );
+          if (singleRetry.ok && Array.isArray(singleRetry.data) && singleRetry.data.length > 0) {
+            savedIds.push(singleRetry.data[0].record_code);
+          } else if (isPersonDateDuplicateError_(singleRetry)) {
+            skipped.push(numberedChunk[rp].name + " (" + formatThaiDate(numberedChunk[rp].work_date) + ")");
+          } else {
+            throw new Error("บันทึกข้อมูลล้มเหลว (HTTP " + singleRetry.status + "): " + ((singleRetry.data && singleRetry.data.message) || singleRetry.text));
+          }
+        }
+      }
+    } else if (isPersonDateDuplicateError_(res)) {
       for (var p = 0; p < chunk.length; p++) {
         var singleRes = supabaseRequest_(
           "post",
@@ -446,14 +528,14 @@ function saveBulkRecords(records) {
         );
         if (singleRes.ok && Array.isArray(singleRes.data) && singleRes.data.length > 0) {
           savedIds.push(singleRes.data[0].record_code);
-        } else if (isDuplicateError_(singleRes)) {
+        } else if (isPersonDateDuplicateError_(singleRes)) {
           skipped.push(chunk[p].name + " (" + formatThaiDate(chunk[p].work_date) + ")");
         } else {
-          throw new Error("บันทึกข้อมูลล้มเหลว (HTTP " + singleRes.status + "): " + singleRes.text);
+          throw new Error("บันทึกข้อมูลล้มเหลว (HTTP " + singleRes.status + "): " + ((singleRes.data && singleRes.data.message) || singleRes.text));
         }
       }
     } else {
-      throw new Error("บันทึกข้อมูลแบบกลุ่มล้มเหลว (HTTP " + res.status + "): " + res.text);
+      throw new Error("บันทึกข้อมูลแบบกลุ่มล้มเหลว (HTTP " + res.status + "): " + ((res.data && res.data.message) || res.text));
     }
   }
 
@@ -494,14 +576,14 @@ function updateRecord(record) {
   );
 
   if (!res.ok) {
-    if (isDuplicateError_(res)) {
+    if (isPersonDateDuplicateError_(res)) {
       throw new Error(
         "กำลังพลรายนี้ได้ลงทะเบียนปฏิบัติงานในวันที่ " +
         formatThaiDate(payload.work_date) +
         " แล้ว ไม่สามารถแก้ไขหรือจองงานซ้ำซ้อนในวันเดียวกันได้"
       );
     }
-    throw new Error("อัปเดตข้อมูลล้มเหลว (HTTP " + res.status + "): " + res.text);
+    throw new Error("อัปเดตข้อมูลล้มเหลว (HTTP " + res.status + "): " + ((res.data && res.data.message) || res.text));
   }
 
   if (!Array.isArray(res.data) || res.data.length === 0) {
@@ -531,10 +613,10 @@ function updateStatus(id, newStatus, editorName) {
   );
 
   if (!res.ok) {
-    if (isDuplicateError_(res)) {
+    if (isPersonDateDuplicateError_(res)) {
       throw new Error("ไม่สามารถเปลี่ยนสถานะได้ เนื่องจากกำลังพลรายนี้มีรายการอื่นที่ยังไม่ยกเลิกในวันเดียวกันแล้ว");
     }
-    throw new Error("อัปเดตสถานะล้มเหลว (HTTP " + res.status + "): " + res.text);
+    throw new Error("อัปเดตสถานะล้มเหลว (HTTP " + res.status + "): " + ((res.data && res.data.message) || res.text));
   }
 
   if (!Array.isArray(res.data) || res.data.length === 0) {

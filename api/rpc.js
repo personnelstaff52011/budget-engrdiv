@@ -218,8 +218,43 @@ async function supabaseFetchAll(tablePathWithQuery) {
   return allRows;
 }
 
+function getErrorText(res) {
+  const msg = res.data && res.data.message ? String(res.data.message) : '';
+  const details = res.data && res.data.details ? String(res.data.details) : '';
+  return `${msg} ${details} ${res.text || ''}`;
+}
+
 function isDuplicateError(res) {
   return res.status === 409 || (res.data && res.data.code === '23505');
+}
+
+function isRecordCodeCollision(res) {
+  if (!isDuplicateError(res)) return false;
+  const errText = getErrorText(res);
+  return errText.includes('data_log_record_code_key') || errText.includes('(record_code)');
+}
+
+function isPersonDateDuplicateError(res) {
+  if (!isDuplicateError(res)) return false;
+  const errText = getErrorText(res);
+  return errText.includes('idx_data_log_unique_active_person_date') || errText.includes('work_date');
+}
+
+async function getNextRecordCodeNumber() {
+  const rows = await supabaseFetchAll('/rest/v1/data_log?select=record_code');
+  let maxNum = 0;
+  for (const row of rows) {
+    const m = String(row.record_code || '').match(/^WK-(\d+)$/);
+    if (m) {
+      const n = parseInt(m[1], 10);
+      if (n > maxNum) maxNum = n;
+    }
+  }
+  return maxNum + 1;
+}
+
+function formatRecordCode(num) {
+  return `WK-${String(num).padStart(4, '0')}`;
 }
 
 function normalizeName(val) {
@@ -360,17 +395,30 @@ async function saveRecord(record, session) {
     notes: String(record.Notes || '').trim()
   };
 
-  const res = await supabaseRequest('POST', '/rest/v1/data_log', payload, {
+  let res = await supabaseRequest('POST', '/rest/v1/data_log', payload, {
     Prefer: 'return=representation'
   });
 
+  // หาก record_code (WK-xxxx) ชนเพราะ sequence ยังไม่ตรงกับข้อมูลเดิม ให้คำนวณรหัสใหม่แล้วลองซ้ำ
+  if (!res.ok && isRecordCodeCollision(res)) {
+    let nextNum = await getNextRecordCodeNumber();
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const retryPayload = Object.assign({}, payload, { record_code: formatRecordCode(nextNum) });
+      res = await supabaseRequest('POST', '/rest/v1/data_log', retryPayload, {
+        Prefer: 'return=representation'
+      });
+      if (res.ok || !isRecordCodeCollision(res)) break;
+      nextNum++;
+    }
+  }
+
   if (!res.ok) {
-    if (isDuplicateError(res)) {
+    if (isPersonDateDuplicateError(res)) {
       throw new Error(
         `กำลังพลรายนี้ได้ลงทะเบียนปฏิบัติงานในวันที่ ${formatThaiDate(payload.work_date)} แล้ว ไม่สามารถบันทึกงานซ้ำซ้อนในวันเดียวกันได้`
       );
     }
-    throw new Error(`บันทึกข้อมูลล้มเหลว (HTTP ${res.status}): ${res.text}`);
+    throw new Error(`บันทึกข้อมูลล้มเหลว (HTTP ${res.status}): ${res.data?.message || res.text}`);
   }
 
   const inserted = Array.isArray(res.data) && res.data.length > 0 ? res.data[0] : null;
@@ -440,21 +488,45 @@ async function saveBulkRecords(records, session) {
 
     if (res.ok && Array.isArray(res.data)) {
       for (const row of res.data) savedIds.push(row.record_code);
-    } else if (isDuplicateError(res)) {
+    } else if (isRecordCodeCollision(res)) {
+      let nextNum = await getNextRecordCodeNumber();
+      const numberedChunk = chunk.map((item) =>
+        Object.assign({}, item, { record_code: formatRecordCode(nextNum++) })
+      );
+      const retryRes = await supabaseRequest('POST', '/rest/v1/data_log', numberedChunk, {
+        Prefer: 'return=representation'
+      });
+      if (retryRes.ok && Array.isArray(retryRes.data)) {
+        for (const row of retryRes.data) savedIds.push(row.record_code);
+      } else {
+        for (const item of numberedChunk) {
+          const single = await supabaseRequest('POST', '/rest/v1/data_log', item, {
+            Prefer: 'return=representation'
+          });
+          if (single.ok && Array.isArray(single.data) && single.data.length > 0) {
+            savedIds.push(single.data[0].record_code);
+          } else if (isPersonDateDuplicateError(single)) {
+            skipped.push(`${item.name} (${formatThaiDate(item.work_date)})`);
+          } else {
+            throw new Error(`บันทึกข้อมูลล้มเหลว (HTTP ${single.status}): ${single.data?.message || single.text}`);
+          }
+        }
+      }
+    } else if (isPersonDateDuplicateError(res)) {
       for (const item of chunk) {
         const single = await supabaseRequest('POST', '/rest/v1/data_log', item, {
           Prefer: 'return=representation'
         });
         if (single.ok && Array.isArray(single.data) && single.data.length > 0) {
           savedIds.push(single.data[0].record_code);
-        } else if (isDuplicateError(single)) {
+        } else if (isPersonDateDuplicateError(single)) {
           skipped.push(`${item.name} (${formatThaiDate(item.work_date)})`);
         } else {
-          throw new Error(`บันทึกข้อมูลล้มเหลว (HTTP ${single.status}): ${single.text}`);
+          throw new Error(`บันทึกข้อมูลล้มเหลว (HTTP ${single.status}): ${single.data?.message || single.text}`);
         }
       }
     } else {
-      throw new Error(`บันทึกข้อมูลแบบกลุ่มล้มเหลว (HTTP ${res.status}): ${res.text}`);
+      throw new Error(`บันทึกข้อมูลแบบกลุ่มล้มเหลว (HTTP ${res.status}): ${res.data?.message || res.text}`);
     }
   }
 
@@ -493,12 +565,12 @@ async function updateRecord(record, session) {
   );
 
   if (!res.ok) {
-    if (isDuplicateError(res)) {
+    if (isPersonDateDuplicateError(res)) {
       throw new Error(
         `กำลังพลรายนี้ได้ลงทะเบียนปฏิบัติงานในวันที่ ${formatThaiDate(payload.work_date)} แล้ว ไม่สามารถแก้ไขหรือจองงานซ้ำซ้อนในวันเดียวกันได้`
       );
     }
-    throw new Error(`อัปเดตข้อมูลล้มเหลว (HTTP ${res.status}): ${res.text}`);
+    throw new Error(`อัปเดตข้อมูลล้มเหลว (HTTP ${res.status}): ${res.data?.message || res.text}`);
   }
 
   if (!Array.isArray(res.data) || res.data.length === 0) {
@@ -528,10 +600,10 @@ async function updateStatus(id, newStatus, editorName, session) {
   );
 
   if (!res.ok) {
-    if (isDuplicateError(res)) {
+    if (isPersonDateDuplicateError(res)) {
       throw new Error('ไม่สามารถเปลี่ยนสถานะได้ เนื่องจากกำลังพลรายนี้มีรายการอื่นที่ยังไม่ยกเลิกในวันเดียวกันแล้ว');
     }
-    throw new Error(`อัปเดตสถานะล้มเหลว (HTTP ${res.status}): ${res.text}`);
+    throw new Error(`อัปเดตสถานะล้มเหลว (HTTP ${res.status}): ${res.data?.message || res.text}`);
   }
 
   if (!Array.isArray(res.data) || res.data.length === 0) {
