@@ -153,18 +153,60 @@ async function supabaseRequest(method, path, payload, extraHeaders) {
       data = null;
     }
   }
-  return { ok: response.ok, status: response.status, text, data };
+  return {
+    ok: response.ok,
+    status: response.status,
+    text,
+    data,
+    contentRange: response.headers.get('content-range') || ''
+  };
 }
 
 async function supabaseFetchAll(tablePathWithQuery) {
   const pageSize = 1000;
-  let offset = 0;
-  const allRows = [];
   const sep = tablePathWithQuery.includes('?') ? '&' : '?';
 
+  const first = await supabaseRequest(
+    'GET',
+    `${tablePathWithQuery}${sep}limit=${pageSize}&offset=0`,
+    null,
+    { Prefer: 'count=exact' }
+  );
+  if (!first.ok) {
+    throw new Error(`ดึงข้อมูลจาก Supabase ล้มเหลว (HTTP ${first.status}): ${first.text}`);
+  }
+
+  const allRows = Array.isArray(first.data) ? [...first.data] : [];
+  if (allRows.length < pageSize) return allRows;
+
+  // หากรู้จำนวนทั้งหมดจาก Content-Range ให้ดึงหน้าที่เหลือแบบขนาน
+  const rangeMatch = first.contentRange.match(/\/(\d+)$/);
+  if (rangeMatch) {
+    const total = parseInt(rangeMatch[1], 10);
+    const offsets = [];
+    for (let off = pageSize; off < total; off += pageSize) {
+      offsets.push(off);
+    }
+    const BATCH = 8;
+    for (let i = 0; i < offsets.length; i += BATCH) {
+      const slice = offsets.slice(i, i + BATCH);
+      const responses = await Promise.all(
+        slice.map((off) => supabaseRequest('GET', `${tablePathWithQuery}${sep}limit=${pageSize}&offset=${off}`))
+      );
+      for (const r of responses) {
+        if (!r.ok) {
+          throw new Error(`ดึงข้อมูลจาก Supabase ล้มเหลว (HTTP ${r.status}): ${r.text}`);
+        }
+        if (Array.isArray(r.data)) allRows.push(...r.data);
+      }
+    }
+    return allRows;
+  }
+
+  // Fallback กรณีไม่มี Content-Range total
+  let offset = pageSize;
   while (true) {
-    const path = `${tablePathWithQuery}${sep}limit=${pageSize}&offset=${offset}`;
-    const res = await supabaseRequest('GET', path);
+    const res = await supabaseRequest('GET', `${tablePathWithQuery}${sep}limit=${pageSize}&offset=${offset}`);
     if (!res.ok) {
       throw new Error(`ดึงข้อมูลจาก Supabase ล้มเหลว (HTTP ${res.status}): ${res.text}`);
     }
@@ -196,7 +238,7 @@ function formatIsoToBangkok(isoStr) {
     hour: '2-digit',
     minute: '2-digit',
     second: '2-digit',
-    hour12: false
+    hourCycle: 'h23'
   }).formatToParts(dt);
   const map = {};
   for (const p of parts) map[p.type] = p.value;
@@ -289,9 +331,9 @@ async function getPersonnelList() {
 
 async function getData() {
   const rows = await supabaseFetchAll(
-    '/rest/v1/data_log?select=id,record_code,created_at,name,position,department,work_date,work_type,status,recorded_by,notes&order=id.asc'
+    '/rest/v1/data_log?select=record_code,created_at,name,position,department,work_date,work_type,status,recorded_by,notes&order=work_date.desc,id.desc'
   );
-  return rows.map((row, idx) => ({
+  return rows.map((row) => ({
     ID: row.record_code,
     Timestamp: formatIsoToBangkok(row.created_at),
     Name: row.name || '',
@@ -301,8 +343,7 @@ async function getData() {
     Work_Type: row.work_type || '',
     Status: row.status || 'รอดำเนินการ',
     Recorded_By: row.recorded_by || '',
-    Notes: row.notes || '',
-    rowIndex: idx + 2
+    Notes: row.notes || ''
   }));
 }
 

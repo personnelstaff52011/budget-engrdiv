@@ -254,6 +254,7 @@
         sessionStorage.removeItem('currentUser');
         currentUser = null;
         currentRole = 'user';
+        personnelLoaded = false;
         
         // Show login page
         showLoginScreen();
@@ -276,41 +277,62 @@
     overlay.classList.remove('active');
   }
 
-  // AJAX Fetch Data
-  function fetchData() {
+  // AJAX Fetch Data (ดึงข้อมูลแบบขนาน + แคชรายชื่อกำลังพล)
+  let personnelLoaded = false;
+  let recordsCurrentPage = 1;
+  const RECORDS_PAGE_SIZE = 100;
+
+  function fetchData(forceRefreshPersonnel) {
     if (!currentUser) return; // Do not fetch if not authenticated
-    
+
     showLoading('กำลังโหลดข้อมูลประวัติกำลังพล...');
-    
+
+    const needPersonnel = forceRefreshPersonnel || !personnelLoaded || masterPersonnel.length === 0;
+    let dataDone = false;
+    let personnelDone = !needPersonnel;
+    let hasError = false;
+
+    function finishIfReady() {
+      if (hasError || !dataDone || !personnelDone) return;
+      renderDashboard();
+      renderRecordsTable();
+      handleBookingDateChange(document.getElementById('inputWorkDate').value);
+      hideLoading();
+    }
+
     google.script.run
       .withSuccessHandler(function(data) {
-        allRecords = data;
-        
-        google.script.run
-          .withSuccessHandler(function(personnelList) {
-            masterPersonnel = personnelList;
-            
-            renderDashboard();
-            renderRecordsTable();
-            handleBookingDateChange(document.getElementById('inputWorkDate').value);
-            hideLoading();
-          })
-          .withFailureHandler(function(err) {
-            hideLoading();
-            console.error("Failed to load personnel: " + err.message);
-          })
-          .getPersonnelList();
+        allRecords = Array.isArray(data) ? data : [];
+        dataDone = true;
+        finishIfReady();
       })
       .withFailureHandler(function(error) {
+        hasError = true;
         hideLoading();
         Swal.fire({
           icon: 'error',
           title: 'ข้อผิดพลาดระบบ',
-          text: 'ไม่สามารถดึงข้อมูลประวัติจาก Sheets ได้: ' + error.message,
+          text: 'ไม่สามารถดึงข้อมูลประวัติจากฐานข้อมูลได้: ' + error.message,
           confirmButtonColor: '#2E4F4F'
         });
       })
       .getData();
+
+    if (needPersonnel) {
+      google.script.run
+        .withSuccessHandler(function(personnelList) {
+          masterPersonnel = Array.isArray(personnelList) ? personnelList : [];
+          personnelLoaded = true;
+          personnelDone = true;
+          finishIfReady();
+        })
+        .withFailureHandler(function(err) {
+          console.error("Failed to load personnel: " + err.message);
+          personnelDone = true;
+          finishIfReady();
+        })
+        .getPersonnelList();
+    }
   }
 
   // Render Dashboard
@@ -375,20 +397,16 @@
     document.getElementById('statTotalCount').innerText = totalCount;
 
     const tbody = document.getElementById('todayListTableBody');
-    tbody.innerHTML = '';
 
     if (todayList.length === 0) {
       tbody.innerHTML = `<tr><td colspan="5" class="text-center py-4 text-muted"><i class="fa-solid fa-circle-info me-1"></i> ไม่มีกำลังพลปฏิบัติภารกิจในวันนี้</td></tr>`;
     } else {
-      todayList.forEach((item, index) => {
-        let statusBadge = '';
-        if (item.Status === 'อนุมัติแล้ว') {
-          statusBadge = `<span class="badge-status badge-approved"><i class="fa-solid fa-circle-check me-1"></i>อนุมัติแล้ว</span>`;
-        } else {
-          statusBadge = `<span class="badge-status badge-pending"><i class="fa-solid fa-spinner fa-spin me-1"></i>รอดำเนินการ</span>`;
-        }
+      const todayRows = todayList.map((item, index) => {
+        const statusBadge = item.Status === 'อนุมัติแล้ว'
+          ? `<span class="badge-status badge-approved"><i class="fa-solid fa-circle-check me-1"></i>อนุมัติแล้ว</span>`
+          : `<span class="badge-status badge-pending"><i class="fa-solid fa-spinner fa-spin me-1"></i>รอดำเนินการ</span>`;
 
-        tbody.innerHTML += `
+        return `
           <tr>
             <td>${index + 1}</td>
             <td>
@@ -401,18 +419,17 @@
           </tr>
         `;
       });
+      tbody.innerHTML = todayRows.join('');
     }
 
     const breakdownEl = document.getElementById('workBreakdownList');
-    breakdownEl.innerHTML = '';
-    
     const sortedCategories = Object.keys(workCounts).sort((a,b) => workCounts[b] - workCounts[a]);
-    
-    sortedCategories.forEach(key => {
+
+    breakdownEl.innerHTML = sortedCategories.map(key => {
       const count = workCounts[key];
       const percent = totalCount > 0 ? Math.round((count / totalCount) * 100) : 0;
-      
-      breakdownEl.innerHTML += `
+
+      return `
         <div class="mb-3">
           <div class="d-flex justify-content-between align-items-center mb-1">
             <span class="fw-medium text-dark small">${key}</span>
@@ -423,7 +440,7 @@
           </div>
         </div>
       `;
-    });
+    }).join('');
   }
 
   // Render CRUD Table
@@ -466,16 +483,31 @@
       return true;
     });
 
-    document.getElementById('tableRecordCount').innerText = `แสดงทั้งหมด ${displayRecords.length} รายการ`;
+    const totalFiltered = displayRecords.length;
+    const paginationEl = document.getElementById('recordsPagination');
 
-    if (displayRecords.length === 0) {
+    if (totalFiltered === 0) {
+      document.getElementById('tableRecordCount').innerText = 'แสดงทั้งหมด 0 รายการ';
+      if (paginationEl) paginationEl.innerHTML = '';
       tbody.innerHTML = `<tr><td colspan="8" class="text-center py-4 text-muted"><i class="fa-solid fa-folder-open me-1"></i> ไม่พบรายการวันปฏิบัติงาน</td></tr>`;
       return;
     }
 
     displayRecords.sort((a,b) => b.Work_Date.localeCompare(a.Work_Date));
 
-    displayRecords.forEach((item, index) => {
+    const totalPages = Math.max(1, Math.ceil(totalFiltered / RECORDS_PAGE_SIZE));
+    if (recordsCurrentPage > totalPages) recordsCurrentPage = totalPages;
+    if (recordsCurrentPage < 1) recordsCurrentPage = 1;
+
+    const startIdx = (recordsCurrentPage - 1) * RECORDS_PAGE_SIZE;
+    const endIdx = Math.min(startIdx + RECORDS_PAGE_SIZE, totalFiltered);
+    const pageRecords = displayRecords.slice(startIdx, endIdx);
+
+    document.getElementById('tableRecordCount').innerText =
+      `แสดง ${startIdx + 1}-${endIdx} จากทั้งหมด ${totalFiltered} รายการ`;
+
+    const rowsHtml = pageRecords.map((item, offset) => {
+      const index = startIdx + offset;
       let statusBadge = '';
       if (item.Status === 'อนุมัติแล้ว') {
         statusBadge = `<span class="badge-status badge-approved"><i class="fa-solid fa-check-circle me-1"></i>อนุมัติแล้ว</span>`;
@@ -509,7 +541,7 @@
         }
       }
 
-      tbody.innerHTML += `
+      return `
         <tr>
           <td>${index + 1}</td>
           <td><code class="fw-bold">${item.ID}</code></td>
@@ -528,9 +560,29 @@
         </tr>
       `;
     });
+
+    tbody.innerHTML = rowsHtml.join('');
+
+    if (paginationEl) {
+      if (totalPages <= 1) {
+        paginationEl.innerHTML = '';
+      } else {
+        paginationEl.innerHTML = `
+          <button class="btn btn-sm btn-outline-secondary" ${recordsCurrentPage === 1 ? 'disabled' : ''} onclick="changeRecordsPage(${recordsCurrentPage - 1})"><i class="fa-solid fa-chevron-left"></i> ก่อนหน้า</button>
+          <span class="small text-muted px-1">หน้า ${recordsCurrentPage} / ${totalPages}</span>
+          <button class="btn btn-sm btn-outline-secondary" ${recordsCurrentPage === totalPages ? 'disabled' : ''} onclick="changeRecordsPage(${recordsCurrentPage + 1})">ถัดไป <i class="fa-solid fa-chevron-right"></i></button>
+        `;
+      }
+    }
+  }
+
+  function changeRecordsPage(page) {
+    recordsCurrentPage = page;
+    renderRecordsTable();
   }
 
   function applyFilters() {
+    recordsCurrentPage = 1;
     renderRecordsTable();
   }
 
@@ -538,30 +590,32 @@
   function handleBookingDateChange(dateStr) {
     if (!dateStr) return;
     
-    const busyRecords = allRecords.filter(item => item.Work_Date === dateStr && item.Status !== 'ยกเลิก');
-    const busyNames = busyRecords.map(item => item.Name.trim().toLowerCase());
-    
+    const busyNameSet = new Set();
+    for (let i = 0; i < allRecords.length; i++) {
+      const item = allRecords[i];
+      if (item.Work_Date === dateStr && item.Status !== 'ยกเลิก') {
+        busyNameSet.add(item.Name.trim().toLowerCase());
+      }
+    }
+
     const freePersonnel = masterPersonnel.filter(person => {
-      return !busyNames.includes(person.Name.trim().toLowerCase());
+      return !busyNameSet.has(person.Name.trim().toLowerCase());
     });
 
     const optionsContainer = document.getElementById('nameDropdownOptions');
-    optionsContainer.innerHTML = '';
     document.getElementById('nameSearchInput').value = '';
-    
-    freePersonnel.forEach(person => {
-      optionsContainer.innerHTML += `
-        <a class="dropdown-item py-2 border-bottom name-option-item" href="#" onclick="event.preventDefault(); selectNameOption('${person.Name}')">
-          <strong class="text-dark">${person.Name}</strong> <span class="text-muted small">(${person.Department})</span>
-        </a>
-      `;
-    });
+
+    optionsContainer.innerHTML = freePersonnel.map(person => `
+      <a class="dropdown-item py-2 border-bottom name-option-item" href="#" onclick="event.preventDefault(); selectNameOption('${person.Name}')">
+        <strong class="text-dark">${person.Name}</strong> <span class="text-muted small">(${person.Department})</span>
+      </a>
+    `).join('');
 
     document.getElementById('selectName').value = '';
     document.getElementById('nameDropdownBtn').innerText = '-- เลือกรายชื่อกำลังพล --';
 
     const total = masterPersonnel.length;
-    const busy = busyNames.length;
+    const busy = busyNameSet.size;
     const free = freePersonnel.length;
 
     const infoBox = document.getElementById('availabilityInfo');
@@ -802,41 +856,49 @@
     document.getElementById('calendarMonthYearLabel').innerText = `${monthNames[month]} ${labelBE}`;
 
     const grid = document.getElementById('calendarGrid');
-    grid.innerHTML = '';
+    const gridParts = [];
 
     const weekHeaders = ['อาทิตย์', 'จันทร์', 'อังคาร', 'พุธ', 'พฤหัสบดี', 'ศุกร์', 'เสาร์'];
     weekHeaders.forEach((day, index) => {
       let extraClass = '';
       if (index === 0) extraClass = 'sun';
       if (index === 6) extraClass = 'sat';
-      grid.innerHTML += `<div class="calendar-day-header ${extraClass}">${day}</div>`;
+      gridParts.push(`<div class="calendar-day-header ${extraClass}">${day}</div>`);
     });
 
     const firstDayIndex = new Date(year, month, 1).getDay();
     const totalDays = new Date(year, month + 1, 0).getDate();
     const totalDaysPrev = new Date(year, month, 0).getDate();
-
     const todayStr = getTodayString();
+
+    // จัดกลุ่มรายการตามวันที่ครั้งเดียว แทนการ filter ทั้งตาราง 31 รอบ
+    const monthPrefix = `${year}-${String(month + 1).padStart(2, '0')}-`;
+    const recordsByDate = {};
+    for (let i = 0; i < allRecords.length; i++) {
+      const r = allRecords[i];
+      if (r.Status !== 'ยกเลิก' && r.Work_Date && r.Work_Date.indexOf(monthPrefix) === 0) {
+        if (!recordsByDate[r.Work_Date]) recordsByDate[r.Work_Date] = [];
+        recordsByDate[r.Work_Date].push(r);
+      }
+    }
 
     for (let i = firstDayIndex - 1; i >= 0; i--) {
       const dayNum = totalDaysPrev - i;
-      grid.innerHTML += `
+      gridParts.push(`
         <div class="calendar-day-cell other-month">
           <span class="calendar-day-number">${dayNum}</span>
         </div>
-      `;
+      `);
     }
 
     for (let day = 1; day <= totalDays; day++) {
       const dateStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
       const isToday = dateStr === todayStr;
-      
-      const dayRecords = allRecords.filter(r => r.Work_Date === dateStr && r.Status !== 'ยกเลิก');
-      
-      let eventsHTML = '';
-      dayRecords.forEach(r => {
+      const dayRecords = recordsByDate[dateStr] || [];
+
+      const eventsHTML = dayRecords.map(r => {
         let colorClass = 'bg-event-guard';
-        
+
         let baseType = r.Work_Type;
         if (baseType.indexOf('เวรรักษาการณ์') === 0) {
           baseType = 'เวรรักษาการณ์';
@@ -869,41 +931,43 @@
         } else if (taskName.indexOf('อบรม/สัมมนา - ') === 0) {
           taskName = taskName.replace('อบรม/สัมมนา - ', '');
         }
-        
+
         let labelText = `${taskName}`;
         if (r.Notes) {
           labelText += `: ${r.Notes}`;
         }
-        
+
         const displayLabel = `${namePart} (${labelText})`;
 
-        eventsHTML += `
+        return `
           <div class="calendar-event-item ${colorClass}" title="${r.Name}: ${r.Work_Type}${r.Notes ? ` (หมายเหตุ: ${r.Notes})` : ''}">
             ${displayLabel}
           </div>
         `;
-      });
+      }).join('');
 
       const todayClass = isToday ? 'today' : '';
-      grid.innerHTML += `
+      gridParts.push(`
         <div class="calendar-day-cell ${todayClass}" onclick="openDayDetailsModal('${dateStr}')">
           <span class="calendar-day-number">${day}</span>
           <div class="calendar-events-container">
             ${eventsHTML}
           </div>
         </div>
-      `;
+      `);
     }
 
     const totalGridCellsUsed = firstDayIndex + totalDays;
     const remainingCells = 42 - totalGridCellsUsed;
     for (let i = 1; i <= remainingCells; i++) {
-      grid.innerHTML += `
+      gridParts.push(`
         <div class="calendar-day-cell other-month">
           <span class="calendar-day-number">${i}</span>
         </div>
-      `;
+      `);
     }
+
+    grid.innerHTML = gridParts.join('');
   }
 
   // Open calendar details modal
@@ -914,26 +978,23 @@
     document.getElementById('modalSelectedDateText').innerText = formatThaiDate(dateStr);
     
     const tbody = document.getElementById('modalDayPersonnelTableBody');
-    tbody.innerHTML = '';
-    
+
     if (dayRecords.length === 0) {
       tbody.innerHTML = `<tr><td colspan="3" class="text-center py-3 text-muted">ไม่มีการจัดเวรหรือปฏิบัติงานในวันนี้</td></tr>`;
     } else {
-      dayRecords.forEach((r, idx) => {
-        tbody.innerHTML += `
-          <tr>
-            <td>${idx + 1}</td>
-            <td>
-              <div class="fw-bold">${r.Name}</div>
-              <div class="text-muted small">${r.Position} | ${r.Department}</div>
-            </td>
-            <td>
-              <span class="badge bg-secondary">${r.Work_Type}</span>
-              ${r.Notes ? `<div class="text-muted small mt-1"><i class="fa-solid fa-comment-dots text-muted me-1"></i>${r.Notes}</div>` : ''}
-            </td>
-          </tr>
-        `;
-      });
+      tbody.innerHTML = dayRecords.map((r, idx) => `
+        <tr>
+          <td>${idx + 1}</td>
+          <td>
+            <div class="fw-bold">${r.Name}</div>
+            <div class="text-muted small">${r.Position} | ${r.Department}</div>
+          </td>
+          <td>
+            <span class="badge bg-secondary">${r.Work_Type}</span>
+            ${r.Notes ? `<div class="text-muted small mt-1"><i class="fa-solid fa-comment-dots text-muted me-1"></i>${r.Notes}</div>` : ''}
+          </td>
+        </tr>
+      `).join('');
     }
 
     if (!bootstrapDayDetailsModal) {
@@ -1181,7 +1242,7 @@
 
         excelParsedData = recordsToValidate;
 
-        recordsToValidate.forEach(item => {
+        tbody.innerHTML = recordsToValidate.map(item => {
           let statusBadge = '';
           let rowClass = '';
           
@@ -1192,7 +1253,7 @@
             rowClass = 'table-danger';
           }
 
-          tbody.innerHTML += `
+          return `
             <tr class="${rowClass}">
               <td>${item.Index}</td>
               <td><b>${item.Name}</b></td>
@@ -1204,7 +1265,7 @@
               <td>${statusBadge}</td>
             </tr>
           `;
-        });
+        }).join('');
 
         document.getElementById('excelSummaryLabel').innerText = `พบทั้งหมด ${recordsToValidate.length} รายการ (ผ่านการตรวจสอบ ${readyCount} รายการ, ติดปัญหา ${errorCount} รายการ)`;
         

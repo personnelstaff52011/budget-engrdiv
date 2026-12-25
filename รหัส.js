@@ -114,16 +114,82 @@ function supabaseRequest_(method, path, payload, extraHeaders) {
     ok: statusCode >= 200 && statusCode < 300,
     status: statusCode,
     text: text,
-    data: json
+    data: json,
+    headers: res.getHeaders()
   };
 }
 
+function getHeaderCaseInsensitive_(headers, name) {
+  if (!headers) return "";
+  var target = name.toLowerCase();
+  for (var k in headers) {
+    if (k.toLowerCase() === target) return String(headers[k] || "");
+  }
+  return "";
+}
+
 function supabaseFetchAll_(tablePathWithQuery) {
+  var cfg = getSupabaseConfig_();
   var pageSize = 1000;
-  var offset = 0;
-  var allRows = [];
   var sep = tablePathWithQuery.indexOf("?") === -1 ? "?" : "&";
 
+  var first = supabaseRequest_(
+    "get",
+    tablePathWithQuery + sep + "limit=" + pageSize + "&offset=0",
+    null,
+    { "Prefer": "count=exact" }
+  );
+  if (!first.ok) {
+    throw new Error("ดึงข้อมูลจาก Supabase ล้มเหลว (HTTP " + first.status + "): " + first.text);
+  }
+
+  var allRows = Array.isArray(first.data) ? first.data.slice() : [];
+  if (allRows.length < pageSize) {
+    return allRows;
+  }
+
+  // หากรู้จำนวนทั้งหมดจาก Content-Range ให้ดึงหน้าที่เหลือแบบขนานด้วย UrlFetchApp.fetchAll
+  var contentRange = getHeaderCaseInsensitive_(first.headers, "content-range");
+  var match = contentRange.match(/\/(\d+)$/);
+  if (match) {
+    var total = parseInt(match[1], 10);
+    var offsets = [];
+    for (var off = pageSize; off < total; off += pageSize) {
+      offsets.push(off);
+    }
+    var reqHeaders = supabaseHeaders_(cfg.key, null);
+    var BATCH = 8;
+    for (var b = 0; b < offsets.length; b += BATCH) {
+      var batchOffsets = offsets.slice(b, b + BATCH);
+      var requests = batchOffsets.map(function(o) {
+        return {
+          url: cfg.url + tablePathWithQuery + sep + "limit=" + pageSize + "&offset=" + o,
+          method: "get",
+          headers: reqHeaders,
+          muteHttpExceptions: true
+        };
+      });
+      var responses = UrlFetchApp.fetchAll(requests);
+      for (var rIdx = 0; rIdx < responses.length; rIdx++) {
+        var r = responses[rIdx];
+        var code = r.getResponseCode();
+        var body = r.getContentText();
+        if (code < 200 || code >= 300) {
+          throw new Error("ดึงข้อมูลจาก Supabase ล้มเหลว (HTTP " + code + "): " + body);
+        }
+        var parsed = body ? JSON.parse(body) : [];
+        if (Array.isArray(parsed)) {
+          for (var p = 0; p < parsed.length; p++) {
+            allRows.push(parsed[p]);
+          }
+        }
+      }
+    }
+    return allRows;
+  }
+
+  // Fallback กรณีไม่มี Content-Range total
+  var offset = pageSize;
   while (true) {
     var path = tablePathWithQuery + sep + "limit=" + pageSize + "&offset=" + offset;
     var res = supabaseRequest_("get", path, null, null);
@@ -232,9 +298,9 @@ function getPersonnelList() {
  */
 function getData() {
   var rows = supabaseFetchAll_(
-    "/rest/v1/data_log?select=id,record_code,created_at,name,position,department,work_date,work_type,status,recorded_by,notes&order=id.asc"
+    "/rest/v1/data_log?select=record_code,created_at,name,position,department,work_date,work_type,status,recorded_by,notes&order=work_date.desc,id.desc"
   );
-  return rows.map(function(row, idx) {
+  return rows.map(function(row) {
     return {
       ID: row.record_code,
       Timestamp: formatIsoToBangkok_(row.created_at),
@@ -245,8 +311,7 @@ function getData() {
       Work_Type: row.work_type || "",
       Status: row.status || "รอดำเนินการ",
       Recorded_By: row.recorded_by || "",
-      Notes: row.notes || "",
-      rowIndex: idx + 2
+      Notes: row.notes || ""
     };
   });
 }
