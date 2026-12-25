@@ -1,0 +1,12 @@
+{
+  "name": "budget-engrdiv",
+  "version": "1.0.0",
+  "private": true,
+  "description": "ระบบวันปฏิบัติงานกำลังพล กองพลทหารช่าง (Vercel + Supabase)",
+  "scripts": {
+    "build": "node scripts/build.mjs"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}

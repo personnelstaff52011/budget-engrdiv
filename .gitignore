@@ -16,3 +16,7 @@ Thumbs.db
 desktop.ini
 .vscode/
 .idea/
+
+# Vercel build & local link state
+.vercel/
+public/index.html

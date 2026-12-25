@@ -1,12 +1,14 @@
 /**
  * Web Application - ระบบวันปฏิบัติงานกำลังพล กองพลทหารช่าง
- * Backend script (Code.gs)
+ * Backend script (รหัส.js) - เชื่อมต่อฐานข้อมูล Supabase ผ่าน REST API
+ *
+ * การตั้งค่าที่จำเป็น (Apps Script -> Project Settings -> Script Properties):
+ *   - SUPABASE_URL              : เช่น https://xxxxxxxxxxxx.supabase.co
+ *   - SUPABASE_SERVICE_ROLE_KEY : Secret key (sb_secret_...) หรือ legacy service_role key
  */
 
-// CONFIGURATION FOR STANDALONE SCRIPT (IF APPLICABLE)
-// หากท่านใช้งานเป็นแบบ Standalone Script (สคริปต์ที่ไม่ได้สร้างมาจากภายใน Google Sheets)
-// กรุณานำ ID ของ Google Sheets (คัดลอกจาก URL ของชีต เช่น https://docs.google.com/spreadsheets/d/SPREADSHEET_ID/edit) มากรอกในเครื่องหมายคำพูดด้านล่างนี้
-var SPREADSHEET_ID = "1r-DYokvj-o4lkmaHBaTV-zVQ-Os85DoAPHRF56Ve4Nk"; 
+// ยังเก็บไว้สำหรับฟังก์ชันย้ายข้อมูลจาก Google Sheets -> Supabase (SyncToSupabase.js)
+var SPREADSHEET_ID = "1r-DYokvj-o4lkmaHBaTV-zVQ-Os85DoAPHRF56Ve4Nk";
 
 function doGet(e) {
   var template = HtmlService.createTemplateFromFile('Index');
@@ -25,7 +27,7 @@ function include(filename) {
 }
 
 /**
- * Helper to get the active spreadsheet, supporting both bound and standalone scripts
+ * Helper to get the active spreadsheet (ใช้โดย SyncToSupabase.js)
  */
 function getActiveSS() {
   var ss = null;
@@ -34,7 +36,7 @@ function getActiveSS() {
   } catch (e) {
     // Ignore error and try standalone ID fallback
   }
-  
+
   if (!ss && SPREADSHEET_ID) {
     try {
       ss = SpreadsheetApp.openById(SPREADSHEET_ID);
@@ -42,348 +44,357 @@ function getActiveSS() {
       throw new Error("ไม่สามารถเปิด Google Sheet ผ่าน SPREADSHEET_ID ที่ระบุได้: " + e.message);
     }
   }
-  
+
   if (!ss) {
-    throw new Error("ไม่สามารถเชื่อมต่อ Google Sheets ได้: กรุณาใช้งานเว็บแอปจากเมนูของ Google Sheets (ส่วนขยาย -> Apps Script) หรือนำ ID ของชีตมาใส่ในตัวแปร SPREADSHEET_ID ที่ด้านบนสุดของสคริปต์ Code.gs");
+    throw new Error("ไม่สามารถเชื่อมต่อ Google Sheets ได้: กรุณาระบุ SPREADSHEET_ID ในไฟล์ รหัส.js");
   }
-  
+
   return ss;
 }
 
-/**
- * Initialize Spreadsheet Database
- * Checks if sheets exist. If not, or if they are empty, creates them with headers and sample data.
- */
-function initDatabase() {
-  var ss = getActiveSS();
-  
-  // 1. Setup Data_Log Sheet
-  var sheet = ss.getSheetByName("Data_Log");
-  if (!sheet || sheet.getLastRow() === 0) {
-    if (!sheet) {
-      sheet = ss.insertSheet("Data_Log");
-    } else {
-      sheet.clear();
-    }
-    
-    var headers = [
-      "ID", 
-      "Timestamp", 
-      "Name", 
-      "Position", 
-      "Department", 
-      "Work_Date", 
-      "Work_Type", 
-      "Status", 
-      "Recorded_By",
-      "Notes"
-    ];
-    sheet.appendRow(headers);
-    
-    var headerRange = sheet.getRange("A1:J1");
-    headerRange.setFontWeight("bold")
-               .setBackground("#2E4F4F")
-               .setFontColor("#FFFFFF")
-               .setHorizontalAlignment("center");
-               
-    sheet.setFrozenRows(1);
-    
-    var todayStr = Utilities.formatDate(new Date(), "GMT+7", "yyyy-MM-dd");
-    var tomorrow = new Date();
-    tomorrow.setDate(tomorrow.getDate() + 1);
-    var tomorrowStr = Utilities.formatDate(tomorrow, "GMT+7", "yyyy-MM-dd");
-    var nextWeek = new Date();
-    nextWeek.setDate(nextWeek.getDate() + 3);
-    var nextWeekStr = Utilities.formatDate(nextWeek, "GMT+7", "yyyy-MM-dd");
-    
-    var sampleData = [
-      ["WK-0001", new Date(), "จ.ส.อ. สมเกียรติ รักดี", "เสมียนกองร้อย", "กองร้อยช่างบริการ", todayStr, "เวรรักษาการณ์ - เสมียนเวร", "อนุมัติแล้ว", "System", ""],
-      ["WK-0002", new Date(), "ส.อ. วิชัย ใจซื่อ", "ช่างซ่อมยานยนต์", "กองร้อยช่างบริการ", todayStr, "งานช่าง/ซ่อมบำรุง", "รอดำเนินการ", "จ.ส.อ. สมเกียรติ รักดี", ""],
-      ["WK-0003", new Date(), "ร.อ. สมชาย เข็มแข็ง", "ผู้บังคับกองร้อย", "กองบังคับการ", tomorrowStr, "ราชการ", "อนุมัติแล้ว", "ร.อ. สมชาย เข็มแข็ง", "ช่วยราชการ บก.พล.พัฒนา 1"],
-      ["WK-0004", new Date(), "จ.ส.อ. สมเกียรติ รักดี", "เสมียนกองร้อย", "กองร้อยช่างบริการ", nextWeekStr, "ธุรการ", "รอดำเนินการ", "จ.ส.อ. สมเกียรติ รักดี", "พิมพ์เอกสารคำสั่งเวร"]
-    ];
-    
-    for(var i=0; i<sampleData.length; i++) {
-      sheet.appendRow(sampleData[i]);
-    }
-    sheet.autoResizeColumns(1, 10);
-  }
+// =====================================================================
+// Supabase REST API Helpers
+// =====================================================================
 
-  // 2. Setup Personnel_Master Sheet
-  var pSheet = ss.getSheetByName("Personnel_Master");
-  if (!pSheet || pSheet.getLastRow() === 0) {
-    if (!pSheet) {
-      pSheet = ss.insertSheet("Personnel_Master");
-    } else {
-      pSheet.clear();
-    }
-    
-    var pHeaders = ["Name", "Position", "Department"];
-    pSheet.appendRow(pHeaders);
-    
-    var pHeaderRange = pSheet.getRange("A1:C1");
-    pHeaderRange.setFontWeight("bold")
-                .setBackground("#2E4F4F")
-                .setFontColor("#FFFFFF")
-                .setHorizontalAlignment("center");
-                
-    pSheet.setFrozenRows(1);
-    
-    var samplePersonnel = [
-      ["จ.ส.อ. สมเกียรติ รักดี", "เสมียนกองร้อย", "กองร้อยช่างบริการ"],
-      ["ส.อ. วิชัย ใจซื่อ", "ช่างซ่อมยานยนต์", "กองร้อยช่างบริการ"],
-      ["ร.อ. สมชาย เข็มแข็ง", "ผู้บังคับกองร้อย", "กองบังคับการ"],
-      ["พล.ต. สุรศักดิ์ มีชัย", "ผู้บัญชาการ", "กองบังคับการ"],
-      ["จ.ส.อ. สมบูรณ์ พูนสุข", "ช่างก่อสร้าง", "กองร้อยช่างก่อสร้าง"],
-      ["ส.ท. รักชาติ ยิ่งชีพ", "ช่างสำรวจ", "กองร้อยช่างก่อสร้าง"],
-      ["จ.ส.ต. ปัญญา ไวว่อง", "พลขับ", "กองร้อยช่างสนับสนุนการรบ"],
-      ["ส.ต. ขยัน เพียรทำ", "ช่างสะพาน", "กองร้อยช่างสะพาน"],
-      ["ส.อ. มานะ พยายาม", "เสมียนการเงิน", "กองบังคับการ"],
-      ["จ.ส.ท. สุรเดช นามสมมติ", "ช่างวิทยุ", "กองร้อยช่างสนับสนุนการรบ"]
-    ];
-    
-    for (var i = 0; i < samplePersonnel.length; i++) {
-      pSheet.appendRow(samplePersonnel[i]);
-    }
-    pSheet.autoResizeColumns(1, 3);
-  }
+function getSupabaseConfig_() {
+  var props = PropertiesService.getScriptProperties();
+  var url = (props.getProperty("SUPABASE_URL") || "").trim().replace(/\/+$/, "");
+  var key = (props.getProperty("SUPABASE_SERVICE_ROLE_KEY") || "").trim();
 
-  // 3. Setup Users_Credentials Sheet
-  var uSheet = ss.getSheetByName("Users_Credentials");
-  if (!uSheet || uSheet.getLastRow() === 0) {
-    if (!uSheet) {
-      uSheet = ss.insertSheet("Users_Credentials");
-    } else {
-      uSheet.clear();
-    }
-    
-    var uHeaders = ["Username", "Password", "Name", "Role", "Position", "Department"];
-    uSheet.appendRow(uHeaders);
-    
-    var uHeaderRange = uSheet.getRange("A1:F1");
-    uHeaderRange.setFontWeight("bold")
-                .setBackground("#2E4F4F")
-                .setFontColor("#FFFFFF")
-                .setHorizontalAlignment("center");
-                
-    uSheet.setFrozenRows(1);
-    
-    var sampleUsers = [
-      ["admin", "admin1234", "ร.อ. สมชาย เข็มแข็ง", "admin", "ผู้บังคับกองร้อย", "กองบังคับการ"],
-      ["user", "user1234", "จ.ส.อ. สมเกียรติ รักดี", "user", "เสมียนกองร้อย", "กองร้อยช่างบริการ"]
-    ];
-    
-    for (var i = 0; i < sampleUsers.length; i++) {
-      uSheet.appendRow(sampleUsers[i]);
-    }
-    uSheet.autoResizeColumns(1, 6);
+  if (!url || !key) {
+    throw new Error(
+      "ยังไม่ได้ตั้งค่า SUPABASE_URL หรือ SUPABASE_SERVICE_ROLE_KEY ใน Project Settings -> Script Properties"
+    );
   }
-  
-  return sheet;
+  return { url: url, key: key };
 }
 
+function supabaseHeaders_(apiKey, extraHeaders) {
+  var headers = {
+    "apikey": apiKey,
+    "Content-Type": "application/json"
+  };
+  // Legacy service_role JWT (eyJ...) ส่งใน Authorization: Bearer ได้
+  // Secret key ใหม่ (sb_secret_...) ห้ามส่งใน Authorization header
+  if (apiKey.indexOf("eyJ") === 0) {
+    headers["Authorization"] = "Bearer " + apiKey;
+  }
+  if (extraHeaders) {
+    for (var k in extraHeaders) {
+      headers[k] = extraHeaders[k];
+    }
+  }
+  return headers;
+}
+
+function supabaseRequest_(method, path, payload, extraHeaders) {
+  var cfg = getSupabaseConfig_();
+  var options = {
+    method: method,
+    headers: supabaseHeaders_(cfg.key, extraHeaders),
+    muteHttpExceptions: true
+  };
+  if (payload !== undefined && payload !== null) {
+    options.payload = JSON.stringify(payload);
+  }
+
+  var res = UrlFetchApp.fetch(cfg.url + path, options);
+  var statusCode = res.getResponseCode();
+  var text = res.getContentText();
+  var json = null;
+  if (text) {
+    try {
+      json = JSON.parse(text);
+    } catch (e) {
+      json = null;
+    }
+  }
+
+  return {
+    ok: statusCode >= 200 && statusCode < 300,
+    status: statusCode,
+    text: text,
+    data: json
+  };
+}
+
+function supabaseFetchAll_(tablePathWithQuery) {
+  var pageSize = 1000;
+  var offset = 0;
+  var allRows = [];
+  var sep = tablePathWithQuery.indexOf("?") === -1 ? "?" : "&";
+
+  while (true) {
+    var path = tablePathWithQuery + sep + "limit=" + pageSize + "&offset=" + offset;
+    var res = supabaseRequest_("get", path, null, null);
+    if (!res.ok) {
+      throw new Error("ดึงข้อมูลจาก Supabase ล้มเหลว (HTTP " + res.status + "): " + res.text);
+    }
+    var rows = Array.isArray(res.data) ? res.data : [];
+    for (var i = 0; i < rows.length; i++) {
+      allRows.push(rows[i]);
+    }
+    if (rows.length < pageSize) {
+      break;
+    }
+    offset += pageSize;
+  }
+  return allRows;
+}
+
+function isDuplicateError_(res) {
+  if (res.status === 409) return true;
+  if (res.data && res.data.code === "23505") return true;
+  return false;
+}
+
+function formatIsoToBangkok_(isoStr) {
+  if (!isoStr) return "";
+  var dt = new Date(isoStr);
+  if (isNaN(dt.getTime())) return isoStr.toString();
+  return Utilities.formatDate(dt, "GMT+7", "yyyy-MM-dd HH:mm:ss");
+}
+
+function normalizeName_(val) {
+  return (val === null || val === undefined ? "" : val.toString()).trim().toLowerCase();
+}
+
+// =====================================================================
+// Authentication
+// =====================================================================
+
 /**
- * Authenticate user credentials
+ * Authenticate user credentials via Supabase RPC (bcrypt)
  */
 function authenticateUser(username, password) {
   try {
-    initDatabase(); // Ensure sheets are set up
-    var ss = getActiveSS();
-    var uSheet = ss.getSheetByName("Users_Credentials");
-    var values = uSheet.getDataRange().getValues();
-    
-    var targetUser = null;
-    for (var i = 1; i < values.length; i++) {
-      if (values[i][0].toString().trim().toLowerCase() === username.trim().toLowerCase() && 
-          values[i][1].toString().trim() === password.trim()) {
-        targetUser = {
-          Username: values[i][0],
-          Name: values[i][2],
-          Role: values[i][3],
-          Position: values[i][4],
-          Department: values[i][5]
-        };
-        break;
-      }
+    var u = (username || "").toString().trim();
+    var p = (password || "").toString().trim();
+    if (!u || !p) {
+      return { success: false, message: "กรุณากรอกชื่อผู้ใช้งานและรหัสผ่าน" };
     }
-    
-    if (targetUser === null) {
+
+    var res = supabaseRequest_("post", "/rest/v1/rpc/authenticate_app_user", {
+      p_username: u,
+      p_password: p
+    });
+
+    if (!res.ok) {
+      return {
+        success: false,
+        message: "ไม่สามารถเชื่อมต่อฐานข้อมูลได้ (HTTP " + res.status + "): " + res.text
+      };
+    }
+
+    var rows = Array.isArray(res.data) ? res.data : [];
+    if (rows.length === 0) {
       return { success: false, message: "ชื่อผู้ใช้งาน หรือ รหัสผ่าน ไม่ถูกต้อง" };
     }
-    
-    return { success: true, user: targetUser };
+
+    var row = rows[0];
+    return {
+      success: true,
+      user: {
+        Username: row.username,
+        Name: row.name,
+        Role: row.role,
+        Position: row.position,
+        Department: row.department
+      }
+    };
   } catch (e) {
     return { success: false, message: e.message || "ไม่สามารถเชื่อมต่อฐานข้อมูลได้" };
   }
 }
 
+// =====================================================================
+// Read Operations
+// =====================================================================
+
 /**
  * Fetch all personnel records
  */
 function getPersonnelList() {
-  initDatabase();
-  var ss = getActiveSS();
-  var pSheet = ss.getSheetByName("Personnel_Master");
-  var values = pSheet.getDataRange().getValues();
-  if (values.length <= 1) return [];
-  
-  var list = [];
-  for (var i = 1; i < values.length; i++) {
-    list.push({
-      Name: values[i][0],
-      Position: values[i][1],
-      Department: values[i][2]
-    });
-  }
-  return list;
+  var rows = supabaseFetchAll_(
+    "/rest/v1/personnel_master?select=name,position,department&order=name.asc"
+  );
+  return rows.map(function(row) {
+    return {
+      Name: row.name || "",
+      Position: row.position || "",
+      Department: row.department || ""
+    };
+  });
 }
 
 /**
- * Fetch all records
+ * Fetch all work log records (รองรับมากกว่า 1,000 แถวอัตโนมัติ)
  */
 function getData() {
-  var sheet = initDatabase();
-  var values = sheet.getDataRange().getValues();
-  if (values.length <= 1) return [];
-  
-  var headers = values[0];
-  if (headers.length < 10 || headers[9] !== "Notes") {
-    sheet.getRange(1, 10).setValue("Notes");
-    values = sheet.getDataRange().getValues();
-    headers = values[0];
-  }
-  var list = [];
-  for (var i = 1; i < values.length; i++) {
-    var row = values[i];
-    var obj = {};
-    for (var j = 0; j < headers.length; j++) {
-      var val = row[j];
-      if (val instanceof Date) {
-        if (headers[j] === "Timestamp") {
-          obj[headers[j]] = Utilities.formatDate(val, "GMT+7", "yyyy-MM-dd HH:mm:ss");
-        } else {
-          obj[headers[j]] = Utilities.formatDate(val, "GMT+7", "yyyy-MM-dd");
-        }
-      } else {
-        obj[headers[j]] = val;
-      }
-    }
-    obj["rowIndex"] = i + 1;
-    list.push(obj);
-  }
-  return list;
+  var rows = supabaseFetchAll_(
+    "/rest/v1/data_log?select=id,record_code,created_at,name,position,department,work_date,work_type,status,recorded_by,notes&order=id.asc"
+  );
+  return rows.map(function(row, idx) {
+    return {
+      ID: row.record_code,
+      Timestamp: formatIsoToBangkok_(row.created_at),
+      Name: row.name || "",
+      Position: row.position || "",
+      Department: row.department || "",
+      Work_Date: row.work_date || "",
+      Work_Type: row.work_type || "",
+      Status: row.status || "รอดำเนินการ",
+      Recorded_By: row.recorded_by || "",
+      Notes: row.notes || "",
+      rowIndex: idx + 2
+    };
+  });
 }
+
+// =====================================================================
+// Write Operations
+// =====================================================================
 
 /**
  * Save new record
  */
 function saveRecord(record) {
-  var sheet = initDatabase();
-  var data = getData();
-  
-  var isDuplicate = data.some(function(row) {
-    return row.Name.trim().toLowerCase() === record.Name.trim().toLowerCase() && 
-           row.Work_Date === record.Work_Date && 
-           row.Status !== "ยกเลิก";
-  });
-  
-  if (isDuplicate) {
-    throw new Error("กำลังพลรายนี้ได้ลงทะเบียนปฏิบัติงานในวันที่ " + formatThaiDate(record.Work_Date) + " แล้ว ไม่สามารถบันทึกงานซ้ำซ้อนในวันเดียวกันได้");
+  var payload = {
+    name: (record.Name || "").toString().trim(),
+    position: (record.Position || "").toString().trim(),
+    department: (record.Department || "").toString().trim(),
+    work_date: (record.Work_Date || "").toString().trim(),
+    work_type: (record.Work_Type || "").toString().trim(),
+    status: (record.Status || "รอดำเนินการ").toString().trim(),
+    recorded_by: (record.Recorded_By || "System").toString().trim(),
+    notes: (record.Notes || "").toString().trim()
+  };
+
+  var res = supabaseRequest_(
+    "post",
+    "/rest/v1/data_log",
+    payload,
+    { "Prefer": "return=representation" }
+  );
+
+  if (!res.ok) {
+    if (isDuplicateError_(res)) {
+      throw new Error(
+        "กำลังพลรายนี้ได้ลงทะเบียนปฏิบัติงานในวันที่ " +
+        formatThaiDate(payload.work_date) +
+        " แล้ว ไม่สามารถบันทึกงานซ้ำซ้อนในวันเดียวกันได้"
+      );
+    }
+    throw new Error("บันทึกข้อมูลล้มเหลว (HTTP " + res.status + "): " + res.text);
   }
-  
-  var nextIdNum = 1;
-  if (data.length > 0) {
-    var idNumbers = data.map(function(r) { 
-      var numericPart = parseInt(r.ID.replace("WK-", ""), 10);
-      return isNaN(numericPart) ? 0 : numericPart;
-    });
-    nextIdNum = Math.max.apply(null, idNumbers) + 1;
-  }
-  var idStr = "WK-" + String(nextIdNum).padStart(4, '0');
-  
-  var timestamp = new Date();
-  
-  sheet.appendRow([
-    idStr,
-    timestamp,
-    record.Name,
-    record.Position,
-    record.Department,
-    record.Work_Date,
-    record.Work_Type,
-    record.Status || "รอดำเนินการ",
-    record.Recorded_By,
-    record.Notes || ""
-  ]);
-  
-  return { success: true, id: idStr };
+
+  var inserted = Array.isArray(res.data) && res.data.length > 0 ? res.data[0] : null;
+  return {
+    success: true,
+    id: inserted ? inserted.record_code : ""
+  };
 }
 
 /**
- * Save multiple records
+ * Save multiple records (ตรวจซ้ำทั้งในฐานข้อมูลและในชุดนำเข้า)
  */
 function saveBulkRecords(records) {
-  var sheet = initDatabase();
-  var data = getData();
-  var newRows = [];
-  var savedIds = [];
-  var skipped = [];
-  
-  var nextIdNum = 1;
-  if (data.length > 0) {
-    var idNumbers = data.map(function(r) { 
-      var numericPart = parseInt(r.ID.replace("WK-", ""), 10);
-      return isNaN(numericPart) ? 0 : numericPart;
-    });
-    nextIdNum = Math.max.apply(null, idNumbers) + 1;
+  if (!records || records.length === 0) {
+    return { success: true, insertedCount: 0, skippedCount: 0, skippedList: [], ids: [] };
   }
-  
+
+  // รวบรวมวันที่ไม่ซ้ำเพื่อดึงรายการที่ยังไม่ถูกยกเลิกจาก DB มาตรวจซ้ำ
+  var dateMap = {};
   for (var i = 0; i < records.length; i++) {
-    var record = records[i];
-    
-    var isDuplicate = data.some(function(row) {
-      return row.Name.trim().toLowerCase() === record.Name.trim().toLowerCase() && 
-             row.Work_Date === record.Work_Date && 
-             row.Status !== "ยกเลิก";
-    });
-    
-    var isDuplicateInBatch = newRows.some(function(row) {
-      return row[2].trim().toLowerCase() === record.Name.trim().toLowerCase() && 
-             row[5] === record.Work_Date;
-    });
-    
-    if (isDuplicate || isDuplicateInBatch) {
-      skipped.push(record.Name + " (" + formatThaiDate(record.Work_Date) + ")");
+    var d = (records[i].Work_Date || "").toString().trim();
+    if (d) dateMap[d] = true;
+  }
+  var uniqueDates = Object.keys(dateMap);
+  var existingSet = {};
+
+  for (var j = 0; j < uniqueDates.length; j += 50) {
+    var dateChunk = uniqueDates.slice(j, j + 50);
+    var encodedDates = dateChunk.map(encodeURIComponent).join(",");
+    var query =
+      "/rest/v1/data_log?select=name,work_date&status=neq." +
+      encodeURIComponent("ยกเลิก") +
+      "&work_date=in.(" + encodedDates + ")";
+    var existingRows = supabaseFetchAll_(query);
+    for (var k = 0; k < existingRows.length; k++) {
+      var key = normalizeName_(existingRows[k].name) + "|" + existingRows[k].work_date;
+      existingSet[key] = true;
+    }
+  }
+
+  var toInsert = [];
+  var batchSet = {};
+  var skipped = [];
+
+  for (var m = 0; m < records.length; m++) {
+    var rec = records[m];
+    var name = (rec.Name || "").toString().trim();
+    var workDate = (rec.Work_Date || "").toString().trim();
+    var dupKey = normalizeName_(name) + "|" + workDate;
+
+    if (existingSet[dupKey] || batchSet[dupKey]) {
+      skipped.push(name + " (" + formatThaiDate(workDate) + ")");
       continue;
     }
-    
-    var idStr = "WK-" + String(nextIdNum).padStart(4, '0');
-    var timestamp = new Date();
-    
-    newRows.push([
-      idStr,
-      timestamp,
-      record.Name,
-      record.Position,
-      record.Department,
-      record.Work_Date,
-      record.Work_Type || "เวรรักษาการณ์",
-      record.Status || "อนุมัติแล้ว",
-      record.Recorded_By,
-      record.Notes || ""
-    ]);
-    
-    savedIds.push(idStr);
-    nextIdNum++;
+
+    batchSet[dupKey] = true;
+    toInsert.push({
+      name: name,
+      position: (rec.Position || "").toString().trim(),
+      department: (rec.Department || "").toString().trim(),
+      work_date: workDate,
+      work_type: (rec.Work_Type || "เวรรักษาการณ์").toString().trim(),
+      status: (rec.Status || "อนุมัติแล้ว").toString().trim(),
+      recorded_by: (rec.Recorded_By || "System").toString().trim(),
+      notes: (rec.Notes || "").toString().trim()
+    });
   }
-  
-  for (var j = 0; j < newRows.length; j++) {
-    sheet.appendRow(newRows[j]);
+
+  var savedIds = [];
+  var CHUNK_SIZE = 200;
+
+  for (var c = 0; c < toInsert.length; c += CHUNK_SIZE) {
+    var chunk = toInsert.slice(c, c + CHUNK_SIZE);
+    var res = supabaseRequest_(
+      "post",
+      "/rest/v1/data_log",
+      chunk,
+      { "Prefer": "return=representation" }
+    );
+
+    if (res.ok && Array.isArray(res.data)) {
+      for (var n = 0; n < res.data.length; n++) {
+        savedIds.push(res.data[n].record_code);
+      }
+    } else if (isDuplicateError_(res)) {
+      // กรณีมีรายการชนพร้อมกันแบบ race condition ให้บันทึกทีละแถวเพื่อข้ามเฉพาะแถวที่ซ้ำ
+      for (var p = 0; p < chunk.length; p++) {
+        var singleRes = supabaseRequest_(
+          "post",
+          "/rest/v1/data_log",
+          chunk[p],
+          { "Prefer": "return=representation" }
+        );
+        if (singleRes.ok && Array.isArray(singleRes.data) && singleRes.data.length > 0) {
+          savedIds.push(singleRes.data[0].record_code);
+        } else if (isDuplicateError_(singleRes)) {
+          skipped.push(chunk[p].name + " (" + formatThaiDate(chunk[p].work_date) + ")");
+        } else {
+          throw new Error("บันทึกข้อมูลล้มเหลว (HTTP " + singleRes.status + "): " + singleRes.text);
+        }
+      }
+    } else {
+      throw new Error("บันทึกข้อมูลแบบกลุ่มล้มเหลว (HTTP " + res.status + "): " + res.text);
+    }
   }
-  
+
   return {
     success: true,
-    insertedCount: newRows.length,
+    insertedCount: savedIds.length,
     skippedCount: skipped.length,
     skippedList: skipped,
     ids: savedIds
@@ -394,41 +405,44 @@ function saveBulkRecords(records) {
  * Update whole record
  */
 function updateRecord(record) {
-  var sheet = initDatabase();
-  var data = getData();
-  var targetRow = -1;
-  
-  for(var i=0; i<data.length; i++) {
-    if(data[i].ID === record.ID) {
-      targetRow = data[i].rowIndex;
-      break;
+  var id = (record.ID || "").toString().trim();
+  if (!id) {
+    throw new Error("ไม่พบรหัสรายการที่ต้องการแก้ไข");
+  }
+
+  var payload = {
+    name: (record.Name || "").toString().trim(),
+    position: (record.Position || "").toString().trim(),
+    department: (record.Department || "").toString().trim(),
+    work_date: (record.Work_Date || "").toString().trim(),
+    work_type: (record.Work_Type || "").toString().trim(),
+    status: (record.Status || "รอดำเนินการ").toString().trim(),
+    recorded_by: (record.Recorded_By || "System").toString().trim(),
+    notes: (record.Notes || "").toString().trim()
+  };
+
+  var res = supabaseRequest_(
+    "patch",
+    "/rest/v1/data_log?record_code=eq." + encodeURIComponent(id),
+    payload,
+    { "Prefer": "return=representation" }
+  );
+
+  if (!res.ok) {
+    if (isDuplicateError_(res)) {
+      throw new Error(
+        "กำลังพลรายนี้ได้ลงทะเบียนปฏิบัติงานในวันที่ " +
+        formatThaiDate(payload.work_date) +
+        " แล้ว ไม่สามารถแก้ไขหรือจองงานซ้ำซ้อนในวันเดียวกันได้"
+      );
     }
+    throw new Error("อัปเดตข้อมูลล้มเหลว (HTTP " + res.status + "): " + res.text);
   }
-  
-  if(targetRow === -1) {
-    throw new Error("ไม่พบข้อมูลรายการที่ต้องการแก้ไข (ID: " + record.ID + ")");
+
+  if (!Array.isArray(res.data) || res.data.length === 0) {
+    throw new Error("ไม่พบข้อมูลรายการที่ต้องการแก้ไข (ID: " + id + ")");
   }
-  
-  var isDuplicate = data.some(function(row) {
-    return row.ID !== record.ID &&
-           row.Name.trim().toLowerCase() === record.Name.trim().toLowerCase() && 
-           row.Work_Date === record.Work_Date && 
-           row.Status !== "ยกเลิก";
-  });
-  
-  if (isDuplicate) {
-    throw new Error("กำลังพลรายนี้ได้ลงทะเบียนปฏิบัติงานในวันที่ " + formatThaiDate(record.Work_Date) + " แล้ว ไม่สามารถแก้ไขหรือจองงานซ้ำซ้อนในวันเดียวกันได้");
-  }
-  
-  sheet.getRange(targetRow, 3).setValue(record.Name);
-  sheet.getRange(targetRow, 4).setValue(record.Position);
-  sheet.getRange(targetRow, 5).setValue(record.Department);
-  sheet.getRange(targetRow, 6).setValue(record.Work_Date);
-  sheet.getRange(targetRow, 7).setValue(record.Work_Type);
-  sheet.getRange(targetRow, 8).setValue(record.Status);
-  sheet.getRange(targetRow, 9).setValue(record.Recorded_By);
-  sheet.getRange(targetRow, 10).setValue(record.Notes || "");
-  
+
   return { success: true };
 }
 
@@ -436,24 +450,32 @@ function updateRecord(record) {
  * Update only status
  */
 function updateStatus(id, newStatus, editorName) {
-  var sheet = initDatabase();
-  var data = getData();
-  var targetRow = -1;
-  
-  for(var i=0; i<data.length; i++) {
-    if(data[i].ID === id) {
-      targetRow = data[i].rowIndex;
-      break;
-    }
+  var recordCode = (id || "").toString().trim();
+  if (!recordCode) {
+    throw new Error("ไม่พบรหัสรายการที่ต้องการอัปเดตสถานะ");
   }
-  
-  if(targetRow === -1) {
+
+  var res = supabaseRequest_(
+    "patch",
+    "/rest/v1/data_log?record_code=eq." + encodeURIComponent(recordCode),
+    {
+      status: (newStatus || "").toString().trim(),
+      recorded_by: (editorName || "System").toString().trim()
+    },
+    { "Prefer": "return=representation" }
+  );
+
+  if (!res.ok) {
+    if (isDuplicateError_(res)) {
+      throw new Error("ไม่สามารถเปลี่ยนสถานะได้ เนื่องจากกำลังพลรายนี้มีรายการอื่นที่ยังไม่ยกเลิกในวันเดียวกันแล้ว");
+    }
+    throw new Error("อัปเดตสถานะล้มเหลว (HTTP " + res.status + "): " + res.text);
+  }
+
+  if (!Array.isArray(res.data) || res.data.length === 0) {
     throw new Error("ไม่พบข้อมูลรายการที่ต้องการอัปเดตสถานะ");
   }
-  
-  sheet.getRange(targetRow, 8).setValue(newStatus);
-  sheet.getRange(targetRow, 9).setValue(editorName);
-  
+
   return { success: true };
 }
 
@@ -461,31 +483,39 @@ function updateStatus(id, newStatus, editorName) {
  * Delete a record
  */
 function deleteRecord(id) {
-  var sheet = initDatabase();
-  var data = getData();
-  var targetRow = -1;
-  
-  for(var i=0; i<data.length; i++) {
-    if(data[i].ID === id) {
-      targetRow = data[i].rowIndex;
-      break;
-    }
+  var recordCode = (id || "").toString().trim();
+  if (!recordCode) {
+    throw new Error("ไม่พบรหัสรายการที่ต้องการลบ");
   }
-  
-  if(targetRow === -1) {
+
+  var res = supabaseRequest_(
+    "delete",
+    "/rest/v1/data_log?record_code=eq." + encodeURIComponent(recordCode),
+    null,
+    { "Prefer": "return=representation" }
+  );
+
+  if (!res.ok) {
+    throw new Error("ลบข้อมูลล้มเหลว (HTTP " + res.status + "): " + res.text);
+  }
+
+  if (!Array.isArray(res.data) || res.data.length === 0) {
     throw new Error("ไม่พบข้อมูลรายการที่ต้องการลบ");
   }
-  
-  sheet.deleteRow(targetRow);
+
   return { success: true };
 }
+
+// =====================================================================
+// PDF Report & Utilities
+// =====================================================================
 
 /**
  * Generate PDF Report
  */
 function generatePDFReport(filters) {
   var data = getData();
-  
+
   var filtered = data.filter(function(row) {
     if (filters.startDate && row.Work_Date < filters.startDate) return false;
     if (filters.endDate && row.Work_Date > filters.endDate) return false;
@@ -495,14 +525,14 @@ function generatePDFReport(filters) {
     if (filters.name && row.Name.toLowerCase().indexOf(filters.name.toLowerCase()) === -1) return false;
     return true;
   });
-  
+
   filtered.sort(function(a, b) {
     if (a.Work_Date !== b.Work_Date) {
       return a.Work_Date.localeCompare(b.Work_Date);
     }
     return a.Name.localeCompare(b.Name);
   });
-  
+
   var html = '<!DOCTYPE html><html><head><meta charset="UTF-8">';
   html += '<style>';
   html += '@import url("https://fonts.googleapis.com/css2?family=Sarabun:wght@300;400;600;700&display=swap");';
@@ -525,13 +555,13 @@ function generatePDFReport(filters) {
   html += '.sign-line { border-bottom: 1px dotted #333; margin-bottom: 5px; height: 25px; }';
   html += '</style>';
   html += '</head><body>';
-  
+
   html += '<div class="header">';
   html += '<h2>รายงานการจัดเวรและวันปฏิบัติงานกำลังพล</h2>';
   html += '<h2>กองพลทหารช่าง</h2>';
   html += '<p>พิมพ์ข้อมูล ณ วันที่ ' + formatThaiDate(Utilities.formatDate(new Date(), "GMT+7", "yyyy-MM-dd")) + '</p>';
   html += '</div>';
-  
+
   html += '<div class="meta-info">';
   var filtersArray = [];
   if (filters.startDate || filters.endDate) {
@@ -548,7 +578,7 @@ function generatePDFReport(filters) {
   if (filters.name) filtersArray.push("<b>คำค้นหาชื่อ:</b> " + filters.name);
   html += filtersArray.join(" | ");
   html += '</div>';
-  
+
   html += '<table>';
   html += '<thead>';
   html += '<tr>';
@@ -562,7 +592,7 @@ function generatePDFReport(filters) {
   html += '</tr>';
   html += '</thead>';
   html += '<tbody>';
-  
+
   if (filtered.length === 0) {
     html += '<tr><td colspan="7" class="text-center" style="padding: 15px; color: #888;">ไม่พบรายการวันปฏิบัติงานที่ตรงตามเงื่อนไขที่กำหนด</td></tr>';
   } else {
@@ -576,7 +606,7 @@ function generatePDFReport(filters) {
       } else {
         badge = '<span class="badge bg-danger">ยกเลิก</span>';
       }
-      
+
       html += '<tr>';
       html += '<td class="text-center">' + (i + 1) + '</td>';
       html += '<td class="text-center">' + item.ID + '</td>';
@@ -592,14 +622,14 @@ function generatePDFReport(filters) {
       html += '</tr>';
     }
   }
-  
+
   html += '</tbody>';
   html += '</table>';
-  
+
   html += '<div style="margin-top: 15px; font-size: 12px; float: left;">';
   html += 'รวมกำลังพลปฏิบัติงานทั้งสิ้น <strong>' + filtered.length + '</strong> นาย/ครั้ง';
   html += '</div>';
-  
+
   html += '<div class="footer">';
   html += '<div class="sign-area">';
   html += '<p>ผู้เสนอรายงาน</p>';
@@ -608,12 +638,12 @@ function generatePDFReport(filters) {
   html += '<p>เจ้าหน้าที่กำลังพล กองพลทหารช่าง</p>';
   html += '</div>';
   html += '</div>';
-  
+
   html += '</body></html>';
-  
+
   var blob = HtmlService.createHtmlOutput(html).getAs('application/pdf');
   blob.setName("รายงานวันปฏิบัติงานกำลังพล_" + Utilities.formatDate(new Date(), "GMT+7", "yyyyMMdd_HHmmss") + ".pdf");
-  
+
   var base64 = Utilities.base64Encode(blob.getBytes());
   return "data:application/pdf;base64," + base64;
 }
